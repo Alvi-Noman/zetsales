@@ -11,7 +11,8 @@ import { COURIER_STATUS_BUCKETS, bucketForCourierStatus } from '@zetsales/shared
 import { fetchShopifyOrderCount, fetchShopifyOrders } from '../integrations/shopifyClient.js';
 import { getValidShopifyAccessToken } from '../integrations/shopifyAuth.js';
 import { fetchWooOrders } from '../integrations/wooClient.js';
-import { fetchZetSiteOrders, updateZetSiteOrderStatus } from '../integrations/zetsiteClient.js';
+import { fetchZetSiteOrders } from '../integrations/zetsiteClient.js';
+import { syncZetSiteOrderStatuses } from '../integrations/zetsiteStatusSync.js';
 import { applyInventoryStageEffect, checkFulfillmentReadiness, checkStockForConfirm, recordFulfillmentWarehouse, resolveInventoryState, resolveLineItemStock } from '../integrations/inventoryEffects.js';
 import { createSteadfastConsignment } from '../integrations/steadfastClient.js';
 import { createPathaoOrder } from '../integrations/pathaoClient.js';
@@ -41,6 +42,7 @@ import {
   mapZetSiteOrderStage,
   mapZetSitePaymentStatus,
   zetSiteOrderAddress,
+  zetSiteOrderLineItems,
   mapZetSalesStageToZetSiteStatus,
   type ShopifyOrderWebhook,
   type WooOrderWebhook,
@@ -94,6 +96,7 @@ function toOrderDto(doc: any): OrderDTO {
     splitIntoOrderId: doc.splitIntoOrderId ?? null,
     splitIntoOrderNumber: doc.splitIntoOrderNumber ?? null,
     note: doc.note ?? null,
+    customerNote: doc.customerNote ?? null,
     rescheduledFor: doc.rescheduledFor ? new Date(doc.rescheduledFor).toISOString() : null,
     isPriorityCall: doc.isPriorityCall ?? false,
     priorityNote: doc.priorityNote ?? null,
@@ -384,10 +387,16 @@ export async function upsertWooOrder(tenantId: string, storeId: string, order: W
 // Mirrors upsertShopifyOrder/upsertWooOrder for zetsite's orders/create webhook — the full order
 // payload arrives in one shot (zetsite has no separate "checkout" object and no gateway concept),
 // so unlike Woo there's no incomplete-checkout branch to route elsewhere.
+//
+// Unlike those two, an order that's already here is left alone: zetsite orders can't be edited
+// after they're placed and zetsales owns everything that happens next, so a second arrival (a
+// retried webhook, a re-import) has nothing new to say and must not undo what staff changed. The
+// exception is an order still waiting that was synced before full line items came through.
 export async function upsertZetSiteOrder(tenantId: string, storeId: string, order: ZetSiteOrderWebhook) {
   const db = getDb();
   const now = new Date();
-  const existing = await db.collection('orders').findOne({ tenantId, storeId, externalId: order.id }, { projection: { stageSource: 1, stage: 1, heldFromStage: 1 } });
+  const existing = await db.collection('orders').findOne({ tenantId, storeId, externalId: order.id }, { projection: { stageSource: 1, stage: 1, heldFromStage: 1, zetsiteItems: 1 } });
+  if (existing && (existing.zetsiteItems || existing.stageSource !== 'synced' || existing.stage !== 'Pending')) return;
 
   const setFields: Record<string, unknown> = {
     number: order.id.slice(-8).toUpperCase(),
@@ -400,18 +409,11 @@ export async function upsertZetSiteOrder(tenantId: string, storeId: string, orde
     tags: [] as string[],
     customerName: order.customer?.name || null,
     customerPhone: order.customer?.phone || null,
-    customerEmail: null,
+    customerEmail: order.customer?.email || null,
+    customerNote: order.note || null,
     address: zetSiteOrderAddress(order),
-    lineItems: [
-      {
-        title: order.variantLabel || 'Product',
-        variant: order.variantLabel || null,
-        quantity: order.quantity,
-        price: order.quantity > 0 ? order.total / order.quantity : order.total,
-        sku: null,
-        variantId: order.productId != null && order.variantIndex != null ? `${order.productId}:${order.variantIndex}` : null,
-      },
-    ],
+    lineItems: zetSiteOrderLineItems(order),
+    zetsiteItems: true,
     createdAt: new Date(order.createdAt),
     updatedAt: now,
   };
@@ -476,8 +478,12 @@ export async function applyZetSiteOrderStatusUpdate(tenantId: string, storeId: s
   const current = await db.collection('orders').findOne({ tenantId, storeId, externalId });
   if (!current) return;
 
+  // zetsite only has four statuses. If the order's stage here already amounts to the one it sent
+  // (Delivered is "shipped" over there), restaging would move the order backwards.
+  if (mapZetSalesStageToZetSiteStatus(current.stage) === status) return;
+
   const newStage = mapZetSiteOrderStage(status as ZetSiteOrderStatus);
-  const canRestage = current.stageSource !== 'manual' || status === 'cancelled';
+  const canRestage = current.stageSource === 'synced' || status === 'cancelled';
   if (!canRestage || newStage === current.stage) return;
 
   const now = new Date();
@@ -554,7 +560,7 @@ export async function importStoreOrdersStream(req: AuthenticatedRequest, res: Re
           if (cancelled) break;
           await upsertZetSiteOrder(store.tenantId, storeId, o);
           imported += 1;
-          send({ type: 'progress', imported, total, title: o.variantLabel || o.id });
+          send({ type: 'progress', imported, total, title: o.items?.[0]?.title || o.variantLabel || o.id });
         }
         hasMore = result.hasMore;
         page += 1;
@@ -2342,29 +2348,8 @@ export async function updateOrder(req: AuthenticatedRequest, res: Response) {
   void dispatchAppWebhook(tenantId, 'orders/updated', dto);
   if (result.stage === 'Confirmed' && current.stage !== 'Confirmed') void dispatchAppWebhook(tenantId, 'orders/confirmed', dto);
   if (result.stage === 'Cancelled' && current.stage !== 'Cancelled') void dispatchAppWebhook(tenantId, 'orders/cancelled', dto);
-  if (result.stage !== current.stage) void pushOrderStatusToZetSite(tenantId, result);
+  if (result.platform === 'zetsite') void syncZetSiteOrderStatuses();
   res.json({ success: true, order: dto });
-}
-
-// The two-way part for orders: a stage change made here gets pushed back to the connected zetsite
-// store that originated it, so zetsite's own Orders page reflects what staff just did in ZetSales
-// (e.g. confirming a call, marking it shipped) instead of only flowing one direction. No-ops for
-// every order that isn't from a zetsite store, and for a stage with no meaningful zetsite status
-// (mapZetSalesStageToZetSiteStatus returning null) — fire-and-forget like the outbound app-webhook
-// dispatch above, since a slow/unreachable zetsite shouldn't block the staff member's own PATCH.
-async function pushOrderStatusToZetSite(tenantId: string, order: any) {
-  if (order.platform !== 'zetsite') return;
-  const status = mapZetSalesStageToZetSiteStatus(order.stage);
-  if (!status) return;
-  try {
-    const db = getDb();
-    const store = await db.collection('stores').findOne({ _id: new ObjectId(order.storeId), tenantId });
-    if (!store) return;
-    const accessToken = decryptSecret(store.credentials.accessToken);
-    await updateZetSiteOrderStatus(accessToken, order.externalId, status);
-  } catch (err) {
-    logger.warn(`[zetsite] Could not push order status for ${order.externalId}: ${(err as Error).message}`);
-  }
 }
 
 const upsellSchema = z.object({
@@ -2707,6 +2692,7 @@ export async function splitOrder(req: AuthenticatedRequest, res: Response) {
     customerPhone: current.customerPhone,
     customerAltPhone: current.customerAltPhone ?? null,
     customerEmail: current.customerEmail ?? null,
+    customerNote: current.customerNote ?? null,
     address: current.address ?? null,
     lineItems: shortItems,
     wasShortOfStock: true,
@@ -3240,6 +3226,7 @@ export async function bulkUpdateOrders(req: AuthenticatedRequest, res: Response)
   }
 
   const successCount = results.filter((r) => r.success).length;
+  void syncZetSiteOrderStatuses();
   res.json({ success: successCount > 0, results });
 }
 

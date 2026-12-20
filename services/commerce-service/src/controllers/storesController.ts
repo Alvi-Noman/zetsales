@@ -20,7 +20,8 @@ import {
 } from '../integrations/shopifyClient.js';
 import { normalizeSiteUrl, verifyWooKeys, buildWooAuthUrl, registerWooWebhook } from '../integrations/wooClient.js';
 import { getValidShopifyAccessToken } from '../integrations/shopifyAuth.js';
-import { buildZetSiteAuthorizeUrl, exchangeZetSiteCode, registerZetSiteWebhook } from '../integrations/zetsiteClient.js';
+import { buildZetSiteAuthorizeUrl, exchangeZetSiteCode, registerZetSiteWebhook, revokeZetSiteConnection } from '../integrations/zetsiteClient.js';
+import { syncZetSiteStore } from './zetsiteImport.js';
 import { upsertShopifyAbandonedCheckout } from './abandonedCheckoutsController.js';
 
 const APP_NAME = 'ZetSales';
@@ -129,7 +130,16 @@ async function registerZetSiteWebhooks(accessToken: string, storeId: string) {
   const base = process.env.PUBLIC_COMMERCE_URL || 'http://localhost:8081/api/v1/commerce';
   const address = `${base}/webhooks/zetsite/${storeId}`;
   try {
-    await registerZetSiteWebhook(accessToken, address, ['products/create', 'products/update', 'products/delete', 'orders/create', 'orders/updated']);
+    await registerZetSiteWebhook(accessToken, address, [
+      'products/create',
+      'products/update',
+      'products/delete',
+      'orders/create',
+      'orders/updated',
+      'stock/adjusted',
+      'checkouts/update',
+      'checkouts/delete',
+    ]);
   } catch (err) {
     logger.warn(`[zetsite] Could not register webhooks for store ${storeId}: ${(err as Error).message}`);
   }
@@ -141,6 +151,7 @@ function toStoreDto(doc: any, orderCount = 0, productCount = doc.productCount ??
     platform: doc.platform,
     displayName: doc.displayName,
     shopDomain: doc.shopDomain,
+    storeUrl: doc.storeUrl ?? (doc.platform === 'shopify' ? `https://${doc.shopDomain}` : doc.platform === 'woocommerce' ? doc.shopDomain : null),
     status: doc.status,
     connectionMethod: doc.connectionMethod,
     lastSyncedAt: doc.lastSyncedAt ? new Date(doc.lastSyncedAt).toISOString() : null,
@@ -212,10 +223,18 @@ export async function getOrCreateCsvImportStore(tenantId: string) {
 export async function removeStore(req: AuthenticatedRequest, res: Response) {
   const db = getDb();
   const { storeId } = req.params;
-  const result = await db.collection('stores').deleteOne({ _id: new ObjectId(storeId), tenantId: req.user!.tenantId });
-  if (result.deletedCount === 0) {
+  const store = await db.collection('stores').findOneAndDelete({ _id: new ObjectId(storeId), tenantId: req.user!.tenantId });
+  if (!store) {
     res.status(404).json({ success: false, message: 'Store not found' });
     return;
+  }
+  if (store.platform === 'zetsite') {
+    // Best-effort: if zetsite can't be reached, the merchant can still disconnect from its side.
+    try {
+      await revokeZetSiteConnection(decryptSecret(store.credentials.accessToken));
+    } catch (err) {
+      logger.warn(`[zetsite] Could not end the connection on zetsite for store ${storeId}: ${(err as Error).message}`);
+    }
   }
   await db.collection('products').deleteMany({ storeId });
   res.json({ success: true });
@@ -273,6 +292,7 @@ export async function resyncStore(req: AuthenticatedRequest, res: Response) {
     } else if (store.platform === 'zetsite') {
       const accessToken = decryptSecret(store.credentials.accessToken);
       await registerZetSiteWebhooks(accessToken, storeId);
+      void syncZetSiteStore(storeId);
       res.json({ success: true, checkoutsImported: 0 });
     } else {
       res.status(400).json({ success: false, message: 'This store type has no webhooks to resync.' });
@@ -629,12 +649,15 @@ export async function zetsiteOAuthCallback(req: AuthenticatedRequest, res: Respo
           credentials: { accessToken: encryptSecret(exchanged.accessToken), zetSiteStoreId: exchanged.storeId },
           updatedAt: now,
         },
+        // Set again once everything is imported (zetsiteImport.ts); stock isn't sent before that.
+        $unset: { zetsiteReady: '' },
         $setOnInsert: { tenantId: decoded.tenantId, platform: 'zetsite', shopDomain: exchanged.storeSlug, productCount: 0, lastSyncedAt: null, createdAt: now },
       },
       { upsert: true, returnDocument: 'after' }
     );
 
     await registerZetSiteWebhooks(exchanged.accessToken, result!._id.toString());
+    void syncZetSiteStore(result!._id.toString());
 
     res.redirect(`${process.env.PUBLIC_APP_URL || 'http://localhost:3000'}/integrations?connected=zetsite`);
   } catch (err) {

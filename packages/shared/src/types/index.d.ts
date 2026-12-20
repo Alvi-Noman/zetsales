@@ -173,6 +173,8 @@ export interface StoreDTO {
     platform: StorePlatform;
     displayName: string;
     shopDomain: string;
+    // The live store's address.
+    storeUrl: string | null;
     status: StoreStatus;
     connectionMethod: StoreConnectionMethod;
     lastSyncedAt: string | null;
@@ -291,6 +293,8 @@ export interface ProductDTO {
     variants: ProductVariantDTO[];
     updatedAt: string;
     groupId: string | null;
+    // The product's page on its live store.
+    url: string | null;
 }
 export type ProductWeightUnit = 'kg' | 'g' | 'lb' | 'oz';
 export type ProductSourcePlatform = 'alibaba' | 'manual' | 'shopify' | 'woocommerce';
@@ -449,6 +453,7 @@ export interface OrderDTO {
     splitIntoOrderId: string | null;
     splitIntoOrderNumber: string | null;
     note: string | null;
+    customerNote: string | null;
     rescheduledFor: string | null;
     isPriorityCall: boolean;
     priorityNote: string | null;
@@ -561,7 +566,7 @@ export interface BulkOrderResultDTO {
 export interface AbandonedCheckoutDTO {
     id: string;
     storeId: string;
-    platform: 'shopify' | 'woocommerce';
+    platform: 'shopify' | 'woocommerce' | 'zetsite';
     externalId: string;
     customerName: string | null;
     customerPhone: string | null;
@@ -581,7 +586,7 @@ export interface AbandonedCheckoutDTO {
 export interface AbandonedCheckoutStatsDTO {
     totalCount: number;
     totalValue: number;
-    byPlatform: Record<'shopify' | 'woocommerce', number>;
+    byPlatform: Record<'shopify' | 'woocommerce' | 'zetsite', number>;
 }
 export type MessagingProvider = 'facebook' | 'instagram';
 export type SocialAccountStatus = 'connected' | 'error';

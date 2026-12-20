@@ -380,6 +380,8 @@ export interface StoreDTO {
   platform: StorePlatform;
   displayName: string;
   shopDomain: string;
+  // The live store's address.
+  storeUrl: string | null;
   status: StoreStatus;
   connectionMethod: StoreConnectionMethod;
   lastSyncedAt: string | null;
@@ -525,6 +527,8 @@ export interface ProductDTO {
   variants: ProductVariantDTO[];
   updatedAt: string;
   groupId: string | null;
+  // The product's page on its live store.
+  url: string | null;
 }
 
 export type ProductWeightUnit = 'kg' | 'g' | 'lb' | 'oz';
@@ -844,6 +848,8 @@ export interface OrderDTO {
   splitIntoOrderId: string | null;
   splitIntoOrderNumber: string | null;
   note: string | null;
+  // What the customer wrote at checkout. Unlike `note`, staff actions never overwrite it.
+  customerNote: string | null;
   // Set only when holdReason is 'Customer rescheduled call' and a date/time was picked — the
   // structured instant a "Priority calls" queue can filter/sort on. `note` carries the same
   // information as human-readable text for display; this is the machine-comparable copy of it.
@@ -1015,7 +1021,7 @@ export interface BulkOrderResultDTO {
 export interface AbandonedCheckoutDTO {
   id: string;
   storeId: string;
-  platform: 'shopify' | 'woocommerce';
+  platform: 'shopify' | 'woocommerce' | 'zetsite';
   externalId: string;
   customerName: string | null;
   customerPhone: string | null;
@@ -1044,7 +1050,7 @@ export interface AbandonedCheckoutDTO {
 export interface AbandonedCheckoutStatsDTO {
   totalCount: number;
   totalValue: number;
-  byPlatform: Record<'shopify' | 'woocommerce', number>;
+  byPlatform: Record<'shopify' | 'woocommerce' | 'zetsite', number>;
 }
 
 // --- Messaging (unified Facebook Page + Instagram inbox) ---

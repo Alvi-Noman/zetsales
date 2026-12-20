@@ -6,11 +6,12 @@ import { decryptSecret } from '../utils/crypto.js';
 import logger from '../utils/logger.js';
 import type { ShopifyOrderWebhook, WooOrderWebhook, ShopifyCheckoutWebhook, ZetSiteOrderWebhook } from '../integrations/orderStatusMapper.js';
 import { upsertShopifyOrder, upsertWooOrder, upsertZetSiteOrder, applyZetSiteOrderStatusUpdate, applyCourierStatusUpdate } from './ordersController.js';
-import { upsertShopifyAbandonedCheckout } from './abandonedCheckoutsController.js';
+import { upsertShopifyAbandonedCheckout, upsertZetSiteAbandonedCheckout, deleteZetSiteAbandonedCheckout, type ZetSiteCheckoutWebhook } from './abandonedCheckoutsController.js';
+import { applyZetSiteStockEdit } from '../integrations/zetsiteStock.js';
 import { upsertShopifyProductFromWebhook, deleteShopifyProductFromWebhook, upsertWooProductFromWebhook, deleteWooProductFromWebhook, upsertZetSiteProductFromWebhook, deleteZetSiteProductFromWebhook } from './productsController.js';
 import type { ShopifyProduct } from '../integrations/shopifyClient.js';
 import type { WooProduct } from '../integrations/wooClient.js';
-import type { ZetSiteProduct } from '../integrations/zetsiteClient.js';
+import type { ZetSiteProduct, ZetSiteStockEdit } from '../integrations/zetsiteClient.js';
 import { mapSteadfastStatus, mapPathaoStatus } from '../integrations/courierStatusMapper.js';
 import { findCourierByWebhookSecret } from './couriersController.js';
 
@@ -268,7 +269,7 @@ export async function zetSiteWebhook(req: Request, res: Response) {
   switch (payload.event) {
     case 'products/create':
     case 'products/update':
-      await upsertZetSiteProductFromWebhook(store.tenantId, storeId, null, payload.data as ZetSiteProduct);
+      await upsertZetSiteProductFromWebhook(store.tenantId, storeId, store.storeUrl ?? null, payload.data as ZetSiteProduct);
       break;
     case 'products/delete':
       await deleteZetSiteProductFromWebhook(store.tenantId, storeId, String((payload.data as { id: string }).id));
@@ -281,6 +282,18 @@ export async function zetSiteWebhook(req: Request, res: Response) {
       await applyZetSiteOrderStatusUpdate(store.tenantId, storeId, String(id), status);
       break;
     }
+    case 'stock/adjusted':
+      if (!(await applyZetSiteStockEdit(store.tenantId, storeId, payload.data as ZetSiteStockEdit))) {
+        res.status(409).send('Product not here yet'); // zetsite tries again
+        return;
+      }
+      break;
+    case 'checkouts/update':
+      await upsertZetSiteAbandonedCheckout(store.tenantId, storeId, payload.data as ZetSiteCheckoutWebhook);
+      break;
+    case 'checkouts/delete':
+      await deleteZetSiteAbandonedCheckout(store.tenantId, storeId, String((payload.data as { id: string }).id));
+      break;
     default:
       logger.warn(`[zetsite] Unrecognized webhook event: ${payload.event}`);
   }

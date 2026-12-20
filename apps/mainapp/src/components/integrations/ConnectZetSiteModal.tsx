@@ -21,8 +21,8 @@ export function ConnectZetSiteModal({ open, onClose }: ConnectZetSiteModalProps)
     <Modal open={open} onClose={onClose} title="Connect a ZetSite store" subtitle="Add one of your ZetSite storefronts to ZetSales.">
       <div className="space-y-5">
         <p className="text-sm text-slate-600">
-          You'll be sent to ZetSite to sign in (if needed) and approve the connection. Once approved, your products and orders start
-          syncing both ways automatically.
+          You'll be sent to ZetSite to sign in (if needed) and approve the connection. Your products and orders then come in on their own.
+          You confirm and ship orders here, and ZetSite shows the same status.
         </p>
         <button
           type="button"

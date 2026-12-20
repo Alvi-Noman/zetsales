@@ -2,6 +2,8 @@ import { env } from '@zetsales/config/validateEnv';
 import './instrument.js';
 import app from './app.js';
 import { connectDb, client } from './utils/db.js';
+import { startZetSiteStatusSync } from './integrations/zetsiteStatusSync.js';
+import { startZetSiteStockSync } from './integrations/zetsiteStockSync.js';
 import logger from './utils/logger.js';
 
 const PORT = Number(env.PORT) || 3002;
@@ -11,6 +13,8 @@ async function startServer() {
   try {
     logger.info(`Starting in ${process.env.NODE_ENV || 'development'} mode`);
     await connectDb();
+    startZetSiteStatusSync();
+    startZetSiteStockSync();
 
     server = app.listen(PORT, '0.0.0.0', () => {
       logger.info(`Commerce service running on port ${PORT}`);

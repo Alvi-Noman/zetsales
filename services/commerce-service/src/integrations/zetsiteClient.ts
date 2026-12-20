@@ -72,6 +72,9 @@ export interface ZetSiteProduct {
   id: string;
   title: string;
   handle: string;
+  // Its page on the live store.
+  url?: string | null;
+  collections?: string[];
   description: string;
   media: ZetSiteMedia[];
   category: string;
@@ -84,13 +87,28 @@ export interface ZetSiteProduct {
   updatedAt: string;
 }
 
+export interface ZetSiteOrderLine {
+  productId: string | null;
+  title: string;
+  image: string | null;
+  sku: string | null;
+  variantIndex: number | null;
+  variantLabel: string | null;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
 export interface ZetSiteOrder {
   id: string;
   productId: string | null;
   variantIndex: number | null;
   variantLabel: string | null;
   quantity: number;
-  customer: { name: string; phone: string; address: string };
+  // Every line of the order; null on orders from before zetsite had a cart.
+  items?: ZetSiteOrderLine[] | null;
+  customer: { name: string; phone: string; address: string; email?: string | null };
+  note?: string | null;
   shippingLabel: string;
   shippingCost: number;
   subtotal: number;
@@ -113,46 +131,94 @@ export async function fetchZetSiteOrders(accessToken: string, page = 1): Promise
   return res.data;
 }
 
+export async function fetchZetSiteStore(accessToken: string): Promise<{ name: string; url: string }> {
+  const res = await axios.get(`${apiBase()}/api/v1/integrations/store`, { headers: authHeaders(accessToken), timeout: 10_000 });
+  return res.data;
+}
+
+export async function fetchZetSiteCollections(accessToken: string): Promise<{ id: string; name: string; handle: string | null }[]> {
+  const res = await axios.get(`${apiBase()}/api/v1/integrations/collections`, { headers: authHeaders(accessToken), timeout: 10_000 });
+  return res.data.collections;
+}
+
+// A merchant's stock change in zetsite's own admin: `by` some units, or `to` a number when the
+// variant wasn't counted before.
+export interface ZetSiteStockEdit {
+  id: string;
+  productId: string;
+  edits: { values: string[]; by?: number; to?: number }[];
+}
+
+export interface ZetSiteStock {
+  variants: { values: string[]; available: number }[];
+  // Orders and edits zetsite has counted that may not have reached us yet.
+  orders: { id: string; lines: { variantIndex: number; quantity: number }[] }[];
+  edits: ZetSiteStockEdit[];
+}
+
+export async function fetchZetSiteStock(accessToken: string, externalId: string): Promise<ZetSiteStock> {
+  const res = await axios.get(`${apiBase()}/api/v1/integrations/products/${externalId}/stock`, { headers: authHeaders(accessToken), timeout: 10_000 });
+  return res.data;
+}
+
+// Each change names the number it was worked out from; zetsite refuses it if that has moved since.
+// Returns the positions it refused.
+export async function updateZetSiteStock(accessToken: string, externalId: string, variants: { index: number; values: string[]; expected: number; available: number }[]): Promise<number[]> {
+  const res = await axios.patch(`${apiBase()}/api/v1/integrations/products/${externalId}/stock`, { variants }, { headers: authHeaders(accessToken), timeout: 10_000 });
+  return res.data.refused;
+}
+
 export interface ZetSiteProductWriteInput {
   title: string;
   description?: string | null;
   category?: string | null;
   images: string[];
   options: { name: string; values: string[] }[];
-  variants: { sku?: string | null; price: number; compareAtPrice?: number | null; optionValues: string[]; image?: string | null }[];
+  variants: { sku?: string | null; price: number; compareAtPrice?: number | null; optionValues: string[]; image?: string | null; initialQuantity?: number | null }[];
 }
 
-function toZetSiteBody(input: ZetSiteProductWriteInput) {
+// zetsite refuses an order for more than a variant's stock, so a new variant whose quantity wasn't
+// given is sent as effectively unlimited instead of sold out. mapZetSiteProduct reads a number this
+// size back as "not counted", so it never turns into real stock here.
+const UNCOUNTED_STOCK = 999_999;
+export const isUncountedZetSiteStock = (available: number) => available >= 900_000;
+
+// `existingVariants` are the ones zetsite already has. Their stock is left out on purpose: zetsite
+// counts it down as orders come in and keeps its own number when none is sent.
+function toZetSiteBody(input: ZetSiteProductWriteInput, existingVariants: { optionValues: string[] }[] = []) {
+  const known = new Set(existingVariants.map((v) => v.optionValues.join('|')));
+  const [first] = input.variants;
+  // zetsite stores a product without options as having no variants at all, only a price.
+  const isSimple = input.options.length === 0 && input.variants.length === 1 && first.optionValues.length === 0;
   return {
     title: input.title,
     description: input.description || '',
     category: input.category || '',
     media: input.images.map((url) => ({ url, type: 'image' })),
+    price: first?.price,
+    compareAtPrice: first?.compareAtPrice ?? null,
+    ...(isSimple ? { sku: first.sku || '' } : {}),
     options: input.options,
-    variants: input.variants.map((v) => ({
-      label: v.optionValues.join(' / ') || input.title,
-      values: v.optionValues,
-      price: v.price,
-      sku: v.sku || undefined,
-      // zetsite's own checkout gates on this number (see ProductOrderPanel.tsx's stock check) —
-      // but neither Shopify's nor WooCommerce's push payload carries a stock count either (see
-      // toPushInput in productsController.ts), so there's nothing real to forward here yet.
-      // Pushing a real number would need a dedicated inventory-sync feature of its own; until then,
-      // a product created/edited from zetsales stays purchasable rather than silently reading as
-      // out of stock.
-      available: 999999,
-      image: v.image ?? null,
-    })),
+    variants: isSimple
+      ? []
+      : input.variants.map((v) => ({
+          label: v.optionValues.join(' / ') || input.title,
+          values: v.optionValues,
+          price: v.price,
+          sku: v.sku || undefined,
+          ...(known.has(v.optionValues.join('|')) ? {} : { available: v.initialQuantity ?? UNCOUNTED_STOCK }),
+          image: v.image ?? null,
+        })),
   };
 }
 
-export async function createZetSiteProduct(accessToken: string, input: ZetSiteProductWriteInput): Promise<ZetSiteProduct> {
-  const res = await axios.post(`${apiBase()}/api/v1/integrations/products`, toZetSiteBody(input), { headers: authHeaders(accessToken) });
+export async function createZetSiteProduct(accessToken: string, input: ZetSiteProductWriteInput, collectionIds: string[] = []): Promise<ZetSiteProduct> {
+  const res = await axios.post(`${apiBase()}/api/v1/integrations/products`, { ...toZetSiteBody(input), collections: collectionIds }, { headers: authHeaders(accessToken) });
   return res.data.product;
 }
 
-export async function updateZetSiteProduct(accessToken: string, externalId: string, input: ZetSiteProductWriteInput): Promise<ZetSiteProduct> {
-  const res = await axios.patch(`${apiBase()}/api/v1/integrations/products/${externalId}`, toZetSiteBody(input), { headers: authHeaders(accessToken) });
+export async function updateZetSiteProduct(accessToken: string, externalId: string, input: ZetSiteProductWriteInput, existingVariants: { optionValues: string[] }[]): Promise<ZetSiteProduct> {
+  const res = await axios.patch(`${apiBase()}/api/v1/integrations/products/${externalId}`, toZetSiteBody(input, existingVariants), { headers: authHeaders(accessToken) });
   return res.data.product;
 }
 
@@ -160,8 +226,21 @@ export async function deleteZetSiteProduct(accessToken: string, externalId: stri
   await axios.delete(`${apiBase()}/api/v1/integrations/products/${externalId}`, { headers: authHeaders(accessToken) });
 }
 
-export async function updateZetSiteOrderStatus(accessToken: string, externalId: string, status: 'new' | 'confirmed' | 'shipped' | 'cancelled'): Promise<void> {
-  await axios.patch(`${apiBase()}/api/v1/integrations/orders/${externalId}/status`, { status }, { headers: authHeaders(accessToken) });
+export interface ZetSiteOrderStatusUpdate {
+  status: 'new' | 'confirmed' | 'shipped' | 'cancelled';
+  // Shown next to the order in zetsite's admin, which only has the four statuses above itself.
+  stage: string;
+  courier: string | null;
+  trackingId: string | null;
+}
+
+export async function updateZetSiteOrderStatus(accessToken: string, externalId: string, update: ZetSiteOrderStatusUpdate): Promise<void> {
+  await axios.patch(`${apiBase()}/api/v1/integrations/orders/${externalId}/status`, update, { headers: authHeaders(accessToken), timeout: 10_000 });
+}
+
+// Ends the connection on zetsite's side too, so it stops showing the store as managed here.
+export async function revokeZetSiteConnection(accessToken: string): Promise<void> {
+  await axios.delete(`${apiBase()}/api/v1/auth/integrations/connection`, { headers: authHeaders(accessToken), timeout: 10_000 });
 }
 
 // Tells zetsite where to deliver live product/order change events for this connection — zetsite

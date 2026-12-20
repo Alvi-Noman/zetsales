@@ -15,7 +15,7 @@ import {
   listAbandonedCheckouts,
   listStores,
 } from "../../lib/commerceApi";
-import { ShopifyLogo, WooCommerceLogo } from "../../components/orders/platformLogos";
+import { ShopifyLogo, WooCommerceLogo, ZetSiteLogo } from "../../components/orders/platformLogos";
 import { OrderProductsCell } from "../../components/orders/OrderProductsCell";
 import { AbandonedCheckoutDetailDrawer } from "../../components/orders/AbandonedCheckoutDetailDrawer";
 import { Pagination } from "../../components/orders/Pagination";
@@ -43,12 +43,24 @@ function TableSkeleton() {
   );
 }
 
-type PlatformFilter = "all" | "shopify" | "woocommerce";
+type PlatformFilter = "all" | "shopify" | "woocommerce" | "zetsite";
 
 const PLATFORM_OPTIONS: { value: PlatformFilter; label: string }[] = [
   { value: "shopify", label: "Shopify" },
   { value: "woocommerce", label: "WooCommerce" },
+  { value: "zetsite", label: "ZetSite" },
 ];
+
+const PLATFORM_META = {
+  shopify: { label: "Shopify", logo: ShopifyLogo },
+  woocommerce: { label: "WooCommerce", logo: WooCommerceLogo },
+  zetsite: { label: "ZetSite", logo: ZetSiteLogo },
+} as const;
+
+function PlatformLogo({ platform, size }: { platform: AbandonedCheckoutDTO["platform"]; size: number }) {
+  const Logo = PLATFORM_META[platform].logo;
+  return <Logo size={size} className="shrink-0 rounded" />;
+}
 
 // Woo has no dedicated abandoned-cart event — an order that never got past pending/on-hold/failed/
 // cancelled at creation time (see WOO_INCOMPLETE_STATUSES server-side) is the closest signal, so its
@@ -73,7 +85,7 @@ export function AbandonedCheckoutsPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  const [stats, setStats] = useState<{ totalCount: number; totalValue: number; byPlatform: Record<"shopify" | "woocommerce", number> } | null>(null);
+  const [stats, setStats] = useState<{ totalCount: number; totalValue: number; byPlatform: Record<"shopify" | "woocommerce" | "zetsite", number> } | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeCheckout, setActiveCheckout] = useState<AbandonedCheckoutDTO | null>(null);
 
@@ -147,7 +159,7 @@ export function AbandonedCheckoutsPage() {
             </span>
           </div>
           <p className="zs-page-description">
-            Carts that never became an order — incomplete WooCommerce orders and abandoned Shopify checkouts.
+            Carts that never became an order — incomplete WooCommerce orders and abandoned Shopify and ZetSite checkouts.
           </p>
         </div>
       </div>
@@ -158,6 +170,7 @@ export function AbandonedCheckoutsPage() {
           <MetricCard icon={Package} label="Potential value" value={money(stats?.totalValue ?? 0)} detail="in unfinished carts" tone="amber" />
           <MetricCard icon={ShopifyLogo as unknown as typeof Package} label="Shopify" value={(stats?.byPlatform.shopify ?? 0).toLocaleString()} detail="abandoned checkouts" tone="emerald" />
           <MetricCard icon={WooCommerceLogo as unknown as typeof Package} label="WooCommerce" value={(stats?.byPlatform.woocommerce ?? 0).toLocaleString()} detail="incomplete orders" tone="indigo" />
+          <MetricCard icon={ZetSiteLogo as unknown as typeof Package} label="ZetSite" value={(stats?.byPlatform.zetsite ?? 0).toLocaleString()} detail="abandoned checkouts" />
         </div>
       </div>
 
@@ -275,8 +288,8 @@ export function AbandonedCheckoutsPage() {
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">
                         <span title={store?.displayName} className="inline-flex items-center gap-1.5 text-slate-600">
-                          {c.platform === "shopify" ? <ShopifyLogo size={18} className="shrink-0 rounded" /> : <WooCommerceLogo size={18} className="shrink-0 rounded" />}
-                          <span>{store?.displayName ?? (c.platform === "shopify" ? "Shopify" : "WooCommerce")}</span>
+                          <PlatformLogo platform={c.platform} size={18} />
+                          <span>{store?.displayName ?? PLATFORM_META[c.platform].label}</span>
                         </span>
                       </td>
                       <td className="px-3 py-3 font-medium tabular-nums text-slate-800 whitespace-nowrap">
@@ -358,12 +371,8 @@ export function AbandonedCheckoutsPage() {
                     </div>
                     <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
                       <span className="inline-flex items-center gap-1.5">
-                        {c.platform === "shopify" ? (
-                          <ShopifyLogo size={14} className="shrink-0 rounded" />
-                        ) : (
-                          <WooCommerceLogo size={14} className="shrink-0 rounded" />
-                        )}
-                        {store?.displayName ?? (c.platform === "shopify" ? "Shopify" : "WooCommerce")}
+                        <PlatformLogo platform={c.platform} size={14} />
+                        {store?.displayName ?? PLATFORM_META[c.platform].label}
                       </span>
                       <span>{relativeDayLabel(c.createdAt)}</span>
                     </div>

@@ -1291,7 +1291,7 @@ export async function getOrderTrends(params: { range: string; from?: string; to?
 
 export interface ListAbandonedCheckoutsParams {
   storeId?: string;
-  platform?: 'shopify' | 'woocommerce';
+  platform?: 'shopify' | 'woocommerce' | 'zetsite';
   search?: string;
   dateFrom?: string;
   dateTo?: string;

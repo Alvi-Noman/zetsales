@@ -112,6 +112,50 @@ export async function upsertShopifyAbandonedCheckout(tenantId: string, storeId: 
   );
 }
 
+export interface ZetSiteCheckoutWebhook {
+  id: string;
+  title: string;
+  image: string | null;
+  sku: string | null;
+  variantLabel: string | null;
+  quantity: number;
+  unitPrice: number;
+  customer: { name: string; phone: string; address: string };
+  subtotal: number;
+  total: number;
+  createdAt: string;
+}
+
+// zetsite sends a checkout as soon as the shopper has typed a phone number, and again as they fill
+// in more. When they place the order it sends a delete, and the order arrives on its own.
+export async function upsertZetSiteAbandonedCheckout(tenantId: string, storeId: string, checkout: ZetSiteCheckoutWebhook) {
+  await getDb().collection('abandonedCheckouts').updateOne(
+    { tenantId, storeId, externalId: checkout.id },
+    {
+      $set: {
+        platform: 'zetsite',
+        customerName: checkout.customer.name || null,
+        customerPhone: checkout.customer.phone || null,
+        customerEmail: null,
+        address: checkout.customer.address || null,
+        lineItems: [{ title: checkout.title, variant: checkout.variantLabel, quantity: checkout.quantity, price: checkout.unitPrice, sku: checkout.sku, image: checkout.image, variantId: null }],
+        subtotal: checkout.subtotal,
+        total: checkout.total,
+        currency: 'BDT',
+        reason: 'checkout_abandoned',
+        checkoutUrl: null,
+        updatedAt: new Date(),
+      },
+      $setOnInsert: { tenantId, storeId, externalId: checkout.id, createdAt: new Date(checkout.createdAt) },
+    },
+    { upsert: true }
+  );
+}
+
+export async function deleteZetSiteAbandonedCheckout(tenantId: string, storeId: string, externalId: string) {
+  await getDb().collection('abandonedCheckouts').deleteOne({ tenantId, storeId, externalId });
+}
+
 export async function listAbandonedCheckouts(req: AuthenticatedRequest, res: Response) {
   const db = getDb();
   const tenantId = req.user!.tenantId!;
@@ -169,11 +213,11 @@ export async function getAbandonedCheckoutStats(req: AuthenticatedRequest, res: 
     ])
     .toArray();
 
-  const byPlatform: AbandonedCheckoutStatsDTO['byPlatform'] = { shopify: 0, woocommerce: 0 };
+  const byPlatform: AbandonedCheckoutStatsDTO['byPlatform'] = { shopify: 0, woocommerce: 0, zetsite: 0 };
   let totalCount = 0;
   let totalValue = 0;
   for (const row of rows) {
-    if (row._id === 'shopify' || row._id === 'woocommerce') byPlatform[row._id] = row.count;
+    if (row._id === 'shopify' || row._id === 'woocommerce' || row._id === 'zetsite') byPlatform[row._id] = row.count;
     totalCount += row.count;
     totalValue += row.value;
   }

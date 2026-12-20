@@ -80,7 +80,13 @@ function StoreCard({
           <p className="text-sm font-semibold text-slate-800">
             {store.displayName}
           </p>
-          <p className="text-xs text-slate-400">{store.shopDomain}</p>
+          {store.storeUrl ? (
+            <a href={store.storeUrl} target="_blank" rel="noreferrer" className="text-xs text-slate-400 hover:text-slate-700 hover:underline">
+              {store.storeUrl.replace(/^https?:\/\//, "")}
+            </a>
+          ) : (
+            <p className="text-xs text-slate-400">{store.shopDomain}</p>
+          )}
         </div>
       </div>
       <div className="flex items-center gap-4">

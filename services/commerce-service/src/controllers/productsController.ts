@@ -19,7 +19,8 @@ import {
 } from '../integrations/shopifyClient.js';
 import { getValidShopifyAccessToken } from '../integrations/shopifyAuth.js';
 import { fetchWooProducts, createWooProduct, updateWooProduct, deleteWooProduct, fetchWooCategories, type WooProduct } from '../integrations/wooClient.js';
-import { fetchZetSiteProducts, createZetSiteProduct, updateZetSiteProduct, deleteZetSiteProduct, type ZetSiteProduct } from '../integrations/zetsiteClient.js';
+import { realignZetSiteStock } from '../integrations/zetsiteStock.js';
+import { fetchZetSiteProducts, fetchZetSiteCollections, createZetSiteProduct, updateZetSiteProduct, deleteZetSiteProduct, type ZetSiteProduct } from '../integrations/zetsiteClient.js';
 import { mapShopifyProduct, mapWooProduct, mapZetSiteProduct, type NormalizedProduct } from '../integrations/productMapper.js';
 import { previewAlibabaProduct } from '../integrations/alibabaImporter.js';
 
@@ -70,6 +71,7 @@ function toProductDto(doc: any, ignoreInventory = false): ProductDTO {
     }),
     updatedAt: new Date(doc.updatedAt).toISOString(),
     groupId: doc.groupId ?? null,
+    url: doc.url ?? null,
   };
 }
 
@@ -214,9 +216,19 @@ async function upsertProduct(tenantId: string, storeId: string, p: NormalizedPro
   const existing = await db.collection('products').findOne({ tenantId, storeId, externalId: p.externalId });
   const resolvedGroupId = groupId ?? existing?.groupId ?? (existing ? undefined : await findAutoGroupId(db, tenantId, storeId, p.title));
 
+  let variants = p.variants;
+  if (p.variantIdsArePositions && existing) {
+    await realignZetSiteStock(tenantId, existing._id.toString(), existing.variants ?? [], p.variants);
+    // Only known here, so an update from the store mustn't reset it.
+    const policy = new Map((existing.variants ?? []).map((v: any) => [(v.optionValues ?? []).join('|'), v.continueSellingWhenOutOfStock]));
+    variants = variants.map((v) => ({ ...v, continueSellingWhenOutOfStock: v.continueSellingWhenOutOfStock ?? (policy.get(v.optionValues.join('|')) as boolean | undefined) }));
+  }
+
   const result = await db.collection('products').findOneAndUpdate(
     { tenantId, storeId, externalId: p.externalId },
     {
+      // Makes the stock sync look at this product again.
+      $unset: { zetsiteStock: '' },
       $set: {
         title: p.title,
         description: p.description,
@@ -231,7 +243,7 @@ async function upsertProduct(tenantId: string, storeId: string, p: NormalizedPro
         sourcePlatform: p.sourcePlatform ?? null,
         storeCollections: p.storeCollections ?? [],
         options: p.options,
-        variants: p.variants,
+        variants,
         updatedAt: now,
         ...(resolvedGroupId ? { groupId: resolvedGroupId } : {}),
       },
@@ -363,7 +375,7 @@ export async function importStoreProductsStream(req: AuthenticatedRequest, res: 
         }
         for (const p of result.products) {
           if (cancelled) break;
-          await upsertProduct(store.tenantId, storeId, mapZetSiteProduct(p));
+          await upsertProduct(store.tenantId, storeId, mapZetSiteProduct(p, store.storeUrl));
           imported += 1;
           send({ type: 'progress', imported, total, title: p.title });
         }
@@ -542,7 +554,10 @@ export async function listStoreProductCollections(req: AuthenticatedRequest, res
         const accessToken = await getValidShopifyAccessToken(store);
         const rows = await fetchShopifyCollections(store.shopDomain, accessToken);
         collections.push(...rows.map((c) => ({ ...c, storeId: store._id.toString(), platform: 'shopify' as const })));
-      } else {
+      } else if (store.platform === 'zetsite') {
+        const rows = await fetchZetSiteCollections(decryptSecret(store.credentials.accessToken));
+        collections.push(...rows.map((c) => ({ ...c, storeId: store._id.toString(), platform: 'zetsite' as const })));
+      } else if (store.platform === 'woocommerce') {
         const consumerKey = decryptSecret(store.credentials.consumerKey);
         const consumerSecret = decryptSecret(store.credentials.consumerSecret);
         const rows = await fetchWooCategories(store.shopDomain, consumerKey, consumerSecret);
@@ -707,7 +722,7 @@ function toPushInput(data: ProductWriteData) {
     weight: data.weight ?? null,
     weightUnit: data.weightUnit ?? 'kg',
     options: data.options,
-    variants: data.variants.map((v) => ({ sku: v.sku || null, price: v.price, compareAtPrice: v.compareAtPrice ?? null, optionValues: v.optionValues, image: v.image ?? null })),
+    variants: data.variants.map((v) => ({ sku: v.sku || null, price: v.price, compareAtPrice: v.compareAtPrice ?? null, optionValues: v.optionValues, image: v.image ?? null, initialQuantity: v.initialQuantity ?? null })),
   };
 }
 
@@ -741,9 +756,9 @@ async function pushToStore(store: any, input: ProductPushInput, collectionIds: s
   if (store.platform === 'zetsite') {
     const accessToken = decryptSecret(store.credentials.accessToken);
     const product = existing
-      ? await updateZetSiteProduct(accessToken, existing.externalId, input)
-      : await createZetSiteProduct(accessToken, input);
-    return mapZetSiteProduct(product);
+      ? await updateZetSiteProduct(accessToken, existing.externalId, input, existing.variants)
+      : await createZetSiteProduct(accessToken, input, collectionIds);
+    return mapZetSiteProduct(product, store.storeUrl);
   }
 
   const consumerKey = decryptSecret(store.credentials.consumerKey);
@@ -978,9 +993,11 @@ export async function updateProduct(req: AuthenticatedRequest, res: Response) {
         variants: (target.variants ?? []).map((v: any) => ({ id: v.id, sku: v.sku ?? null, optionValues: v.optionValues ?? [] })),
       };
       const normalized = withSubmittedMetadata(reattachContinueSelling(await pushToStore(store, input, target.storeCollections ?? [], existing), data.variants), data, data.sourcePlatform ?? target.sourcePlatform, data.sourceUrl ?? target.sourceUrl, target.storeCollections ?? []);
+      if (normalized.variantIdsArePositions) await realignZetSiteStock(tenantId, target._id.toString(), target.variants ?? [], normalized.variants);
       await db.collection('products').updateOne(
         { _id: target._id },
         {
+          $unset: { zetsiteStock: '' },
           $set: {
             title: normalized.title,
             description: normalized.description,
@@ -997,6 +1014,7 @@ export async function updateProduct(req: AuthenticatedRequest, res: Response) {
           },
         }
       );
+      if (normalized.variantIdsArePositions) await ensureVariantsTracked(db, tenantId, target._id.toString(), normalized.title, normalized.images[0] ?? null, normalized.variants);
       const result: ProductPushResultDTO = { storeId, displayName, platform, success: true };
       results.push(result);
       send({ type: 'store:done', ...result });

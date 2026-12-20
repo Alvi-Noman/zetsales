@@ -61,6 +61,8 @@ async function ensureIndexes(db: ReturnType<typeof client.db>) {
   await db.collection('orders').createIndex({ tenantId: 1, 'history.label': 1, 'history.at': 1 });
   // getSaleProfitReport filters by invoiceIssuedAt, which had no index at all (only createdAt did).
   await db.collection('orders').createIndex({ tenantId: 1, storeId: 1, invoiceIssuedAt: 1 });
+  // zetsiteStatusSync.ts looks for recently changed zetsite orders, across tenants, every few seconds.
+  await db.collection('orders').createIndex({ platform: 1, updatedAt: 1 });
   await db.collection('abandonedCheckouts').createIndex({ tenantId: 1, storeId: 1 });
   await db.collection('abandonedCheckouts').createIndex({ tenantId: 1, storeId: 1, externalId: 1 }, { unique: true, sparse: true });
   void ensureInvoiceNoIndex(db)
@@ -82,6 +84,8 @@ async function ensureIndexes(db: ReturnType<typeof client.db>) {
   await db.collection('inventoryMovements').createIndex({ tenantId: 1, supplierId: 1 });
   await db.collection('suppliers').createIndex({ tenantId: 1, name: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
   await db.collection('warehouses').createIndex({ tenantId: 1 });
+  // Which of zetsite's stock edits were already applied. It stops sending one after two weeks.
+  await db.collection('zetsiteStockEdits').createIndex({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 30 });
   await db.collection('deliveryZones').createIndex({ tenantId: 1, name: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
   await db.collection('inventorySettings').createIndex({ tenantId: 1 }, { unique: true });
   await db.collection('expenses').createIndex({ tenantId: 1, date: -1 });

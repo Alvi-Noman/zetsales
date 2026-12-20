@@ -27,6 +27,21 @@ interface LineItemForEffect {
   sku: string | null;
   variant: string | null;
   quantity: number;
+  variantId?: string | null;
+}
+
+// Every stock record a line item could draw from: same SKU, then same variant label if any match.
+// A zetsite line also says which product it was ("<product id>:<position>"), so when the same SKU
+// is sold in several stores, its own product's stock is used.
+async function matchingLevels(db: ReturnType<typeof getDb>, tenantId: string, item: LineItemForEffect) {
+  const candidates = await db.collection('inventoryLevels').find({ tenantId, sku: item.sku }).toArray();
+  const variantMatches = item.variant ? candidates.filter((c) => c.variantLabel && c.variantLabel.toLowerCase() === item.variant!.toLowerCase()) : [];
+  const pool = variantMatches.length > 0 ? variantMatches : candidates;
+  const zetsiteProductId = /^([a-f0-9]{24}):\d+$/.exec(item.variantId ?? '')?.[1];
+  if (!zetsiteProductId || new Set(pool.map((c) => c.productId)).size < 2) return pool;
+  const product = await db.collection('products').findOne({ tenantId, externalId: zetsiteProductId }, { projection: { _id: 1 } });
+  const own = product ? pool.filter((c) => c.productId === product._id.toString()) : [];
+  return own.length > 0 ? own : pool;
 }
 
 // Reserves/releases/consumes real stock as an order moves between inventory states — this is the
@@ -88,10 +103,8 @@ export async function applyInventoryStageEffect(
     if (toState === 'consumed') onHandDelta -= item.quantity;
     if (reservedDelta === 0 && onHandDelta === 0) continue;
 
-    const candidates = await db.collection('inventoryLevels').find({ tenantId, sku: item.sku }).toArray();
-    if (candidates.length === 0) continue; // this SKU isn't tracked in the ledger — nothing to adjust
-    const variantMatches = item.variant ? candidates.filter((c) => c.variantLabel && c.variantLabel.toLowerCase() === item.variant!.toLowerCase()) : [];
-    const pool = variantMatches.length > 0 ? variantMatches : candidates;
+    const pool = await matchingLevels(db, tenantId, item);
+    if (pool.length === 0) continue; // this SKU isn't tracked in the ledger — nothing to adjust
     // Ranked by truly-free stock (on hand minus what other orders already hold), not raw on-hand —
     // a location with a big on-hand number that's mostly already reserved for other orders isn't
     // actually the best place to source this one from.
@@ -189,13 +202,11 @@ export interface LineItemStockResolution {
 export async function resolveLineItemStock(
   db: ReturnType<typeof getDb>,
   tenantId: string,
-  item: { sku: string | null; variant: string | null; quantity: number }
+  item: LineItemForEffect
 ): Promise<LineItemStockResolution | null> {
   if (!item.sku || !item.quantity) return null;
-  const candidates = await db.collection('inventoryLevels').find({ tenantId, sku: item.sku }).toArray();
-  if (candidates.length === 0) return null;
-  const variantMatches = item.variant ? candidates.filter((c) => c.variantLabel && c.variantLabel.toLowerCase() === item.variant!.toLowerCase()) : [];
-  const pool = variantMatches.length > 0 ? variantMatches : candidates;
+  const pool = await matchingLevels(db, tenantId, item);
+  if (pool.length === 0) return null;
   const bestFree = Math.max(...pool.map((c) => c.onHand - c.reserved));
   const inbound = pool.reduce((sum, c) => sum + (c.inbound ?? 0), 0);
   return {

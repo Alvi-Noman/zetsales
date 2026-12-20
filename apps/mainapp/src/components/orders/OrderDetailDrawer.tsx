@@ -2086,6 +2086,15 @@ export function OrderDetailDrawer({
                 </div>
               </section>
 
+              {detail.customerNote && (
+                <section className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-700">
+                    Customer note
+                  </h3>
+                  <p className="whitespace-pre-line text-sm text-slate-700">{detail.customerNote}</p>
+                </section>
+              )}
+
               {detail.note &&
                 !["On Hold", "Cancelled"].includes(detail.stage) && (
                   <section className="rounded-lg border border-slate-200 p-4">

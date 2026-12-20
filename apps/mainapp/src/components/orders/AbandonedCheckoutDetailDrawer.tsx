@@ -52,7 +52,7 @@ export function AbandonedCheckoutDetailDrawer({ checkout, store, onClose }: Aban
           <div>
             <h2 className="text-lg font-bold text-slate-900">#{checkout.externalId}</h2>
             <p className="text-xs text-slate-400">
-              {store?.displayName ?? (checkout.platform === "shopify" ? "Shopify" : "WooCommerce")} · {formatFullDate(checkout.createdAt)}
+              {store?.displayName ?? { shopify: "Shopify", woocommerce: "WooCommerce", zetsite: "ZetSite" }[checkout.platform]} · {formatFullDate(checkout.createdAt)}
             </p>
           </div>
           <button onClick={onClose} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700">

@@ -1088,6 +1088,7 @@ const PREVIEW_ORDER: OrderDTO = {
   splitIntoOrderId: null,
   splitIntoOrderNumber: null,
   note: null,
+  customerNote: null,
   rescheduledFor: null,
   isPriorityCall: false,
   priorityNote: null,

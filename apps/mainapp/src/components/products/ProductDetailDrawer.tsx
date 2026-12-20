@@ -224,6 +224,17 @@ export function ProductDetailDrawer({
                   context={{ productId: product.id }}
                 />
 
+                {product.url && (
+                  <a
+                    href={product.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <ExternalLink size={14} /> View on website
+                  </a>
+                )}
+
                 {detail?.ownStore?.platform === "shopify" &&
                   (() => {
                     const ownStoreFull = stores.find(

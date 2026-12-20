@@ -2,6 +2,8 @@ import type { ShopifyProduct } from './shopifyClient.js';
 import type { WooProduct } from './wooClient.js';
 import { fetchWooProductVariations } from './wooClient.js';
 import type { ZetSiteProduct } from './zetsiteClient.js';
+import { isUncountedZetSiteStock } from './zetsiteClient.js';
+import { zetSiteSku } from './orderStatusMapper.js';
 
 export interface NormalizedProduct {
   externalId: string;
@@ -15,6 +17,8 @@ export interface NormalizedProduct {
   sourceUrl?: string | null;
   sourcePlatform?: 'alibaba' | 'manual' | 'shopify' | 'woocommerce' | 'zetsite' | null;
   storeCollections?: string[];
+  // Variant ids are positions that shift when one is removed (zetsite), see realignZetSiteStock.
+  variantIdsArePositions?: boolean;
   options: { name: string; values: string[] }[];
   variants: {
     id: string;
@@ -144,25 +148,43 @@ export async function mapWooProduct(p: WooProduct, siteUrl: string, consumerKey:
 // to build a real product link; omit it to leave `url` null.
 export function mapZetSiteProduct(p: ZetSiteProduct, storeUrl?: string | null): NormalizedProduct {
   const images = p.media?.map((m) => m.url) ?? [];
+  const variants = p.variants ?? [];
 
   return {
     externalId: p.id,
     title: p.title,
     description: p.description || null,
     category: p.category || null,
-    url: storeUrl && p.handle ? `${storeUrl.replace(/\/$/, '')}/products/${p.handle}` : null,
+    url: p.url ?? (storeUrl && p.handle ? `${storeUrl.replace(/\/$/, '')}/products/${p.handle}` : null),
     images,
+    storeCollections: p.collections ?? [],
+    variantIdsArePositions: true,
     sourcePlatform: 'zetsite',
     options: p.options ?? [],
-    variants: (p.variants ?? []).map((v, index) => ({
-      id: String(index),
-      sku: v.sku || null,
-      title: v.label,
-      price: v.price ?? p.price ?? 0,
-      compareAtPrice: p.compareAtPrice ?? null,
-      inventory: v.available ?? null,
-      optionValues: v.values ?? [],
-      image: v.image ?? null,
-    })),
+    variants: variants.length
+      ? variants.map((v, index) => ({
+          id: String(index),
+          // Same fallback chain zetsite uses when it puts the SKU on an order line.
+          sku: zetSiteSku(v.sku || p.sku, p.id, index),
+          title: v.label,
+          price: v.price ?? p.price ?? 0,
+          compareAtPrice: p.compareAtPrice ?? null,
+          inventory: v.available == null || isUncountedZetSiteStock(v.available) ? null : v.available,
+          optionValues: v.values ?? [],
+          image: v.image ?? null,
+        }))
+      : // A product without options has no variants on zetsite. Everything here hangs off a variant.
+        [
+          {
+            id: '0',
+            sku: zetSiteSku(p.sku, p.id, null),
+            title: p.title,
+            price: p.price ?? 0,
+            compareAtPrice: p.compareAtPrice ?? null,
+            inventory: null,
+            optionValues: [],
+            image: null,
+          },
+        ],
   };
 }

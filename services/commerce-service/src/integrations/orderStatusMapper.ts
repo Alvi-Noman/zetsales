@@ -1,3 +1,4 @@
+import type { ZetSiteOrderLine } from './zetsiteClient.js';
 // Translates each platform's own status vocabulary into our internal COD-oriented pipeline.
 // This is necessarily a best-effort approximation — Shopify/WooCommerce don't have concepts like
 // "confirmation call" or "courier handover", so several of our stages (Flagged, Confirmed as a
@@ -195,13 +196,49 @@ export interface ZetSiteOrderWebhook {
   variantIndex: number | null;
   variantLabel: string | null;
   quantity: number;
-  customer: { name: string; phone: string; address: string };
+  items?: ZetSiteOrderLine[] | null;
+  customer: { name: string; phone: string; address: string; email?: string | null };
+  note?: string | null;
   shippingLabel: string;
   shippingCost: number;
   subtotal: number;
   total: number;
   status: ZetSiteOrderStatus;
   createdAt: string;
+}
+
+// Products and orders arrive separately and are matched by SKU for stock. When the merchant never
+// gave one, both sides derive the same stand-in, so stock still follows the order.
+export function zetSiteSku(sku: string | null | undefined, productId: string | null, variantIndex: number | null): string | null {
+  if (sku?.trim()) return sku.trim();
+  return productId ? `ZS-${productId.slice(-8).toUpperCase()}-${(variantIndex ?? 0) + 1}` : null;
+}
+
+export function zetSiteOrderLineItems(order: ZetSiteOrderWebhook) {
+  const lines: ZetSiteOrderLine[] = order.items?.length
+    ? order.items
+    : [
+        {
+          productId: order.productId,
+          title: '',
+          image: null,
+          sku: null,
+          variantIndex: order.variantIndex,
+          variantLabel: order.variantLabel,
+          quantity: order.quantity,
+          unitPrice: order.quantity > 0 ? order.subtotal / order.quantity : order.subtotal,
+          lineTotal: order.subtotal,
+        },
+      ];
+  return lines.map((line) => ({
+    title: line.title || line.variantLabel || 'Product',
+    variant: line.variantLabel || null,
+    quantity: line.quantity,
+    price: line.unitPrice,
+    sku: zetSiteSku(line.sku, line.productId, line.variantIndex),
+    variantId: line.productId != null && line.variantIndex != null ? `${line.productId}:${line.variantIndex}` : null,
+    image: line.image ?? null,
+  }));
 }
 
 export function zetSiteOrderAddress(order: ZetSiteOrderWebhook): string | null {
