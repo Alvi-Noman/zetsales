@@ -570,6 +570,13 @@ export function OrderDetailDrawer({
   const [splitChecked, setSplitChecked] = useState(false);
   useEffect(() => {
     setSplitChecked(false);
+    // The drawer stays mounted while staff move between orders, so an inline editor left open on one
+    // order (with its typed or browser-autofilled text) would otherwise reappear on the next order
+    // opened — and saving it would write that text onto the wrong order.
+    setEditingName(false);
+    setEditingPhone(false);
+    setEditingAltPhone(false);
+    setEditingAddress(false);
   }, [order?.id]);
   const handleSplit = async () => {
     if (!order) return;
@@ -1117,6 +1124,7 @@ export function OrderDetailDrawer({
                       <span className="flex items-center gap-1">
                         <input
                           autoFocus
+                          autoComplete="off"
                           value={nameInput}
                           onChange={(e) => setNameInput(e.target.value)}
                           onKeyDown={(e) => {
@@ -1271,6 +1279,7 @@ export function OrderDetailDrawer({
                         <span className="flex items-center gap-1">
                           <input
                             autoFocus
+                            autoComplete="off"
                             value={phoneInput}
                             onChange={(e) => setPhoneInput(e.target.value)}
                             onKeyDown={(e) => {
@@ -1365,6 +1374,7 @@ export function OrderDetailDrawer({
                       <span className="flex items-center gap-1">
                         <input
                           autoFocus
+                          autoComplete="off"
                           value={altPhoneInput}
                           onChange={(e) => setAltPhoneInput(e.target.value)}
                           placeholder="Alternative number"
@@ -1430,6 +1440,7 @@ export function OrderDetailDrawer({
                       <span className="flex flex-1 items-center gap-1">
                         <input
                           autoFocus
+                          autoComplete="off"
                           value={addressInput}
                           onChange={(e) => setAddressInput(e.target.value)}
                           onKeyDown={(e) => {
