@@ -5,7 +5,8 @@ import { api } from '../lib/api';
 interface AuthContextValue {
   user: UserDTO | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<UserDTO>;
+  /** `next` is where to go instead of the dashboard (a new ZetSite store's first import). */
+  login: (email: string, password: string) => Promise<{ user: UserDTO; next: string | null }>;
   signup: (email: string, password: string) => Promise<UserDTO>;
   logout: () => Promise<void>;
   completeOnboarding: (payload: OnboardingPayload) => Promise<UserDTO>;
@@ -40,7 +41,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = async (email: string, password: string) => {
     const res = await api.post('/auth/login', { email, password });
     setUser(res.data.user);
-    return res.data.user as UserDTO;
+    return { user: res.data.user as UserDTO, next: (res.data.next as string | null | undefined) ?? null };
   };
 
   const signup = async (email: string, password: string) => {

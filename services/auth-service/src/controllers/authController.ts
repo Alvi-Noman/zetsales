@@ -15,6 +15,7 @@ import {
   workspaceSlugFromHost,
   workspaceUrlForSlug,
 } from '../utils/workspaceDomain.js';
+import { checkZetSiteCredentials, prepareZetSiteAccount } from './zetsiteLoginController.js';
 
 export function signToken(
   id: string,
@@ -275,23 +276,44 @@ export async function login(req: Request, res: Response) {
     }
 
     const db = getDb();
-    const user = await db.collection('users').findOne({ email: email.toLowerCase() });
+    let user = await db.collection('users').findOne({ email: email.toLowerCase() });
+    // Where to go after signing in, when it isn't the dashboard (a new store's first import).
+    let next: string | null = null;
+
+    const localMatch = !!user?.password && (await bcrypt.compare(password, user.password));
+    if (!localMatch) {
+      // ZetSite is the one account system: a ZetSite email and password sign in here too, into
+      // the ZetSales account linked to it (set up on first use, like "Continue with ZetSite").
+      const zetsite = await checkZetSiteCredentials(email.trim().toLowerCase(), password);
+      if (!zetsite) {
+        res.status(400).json({ success: false, message: 'Invalid credentials' });
+        return;
+      }
+      const outcome = await prepareZetSiteAccount(
+        zetsite.owner,
+        zetsite.store,
+        async () => {
+          const granted = await checkZetSiteCredentials(email.trim().toLowerCase(), password, true);
+          return granted?.accessToken && granted.store
+            ? { accessToken: granted.accessToken, storeId: granted.store.id, storeName: granted.store.name, storeSlug: granted.store.slug, owner: granted.owner }
+            : null;
+        },
+        false
+      );
+      if (!outcome.ok) {
+        res.status(400).json({
+          success: false,
+          message:
+            outcome.reason === 'link-required'
+              ? 'A ZetSales account already uses this email with its own password. Sign in with that password once and connect ZetSite from Integrations; after that your ZetSite password works here too.'
+              : 'Could not sign you in. Please try again.',
+        });
+        return;
+      }
+      user = outcome.user;
+      if (outcome.destination !== '/home') next = outcome.destination;
+    }
     if (!user) {
-      res.status(400).json({ success: false, message: 'Invalid credentials' });
-      return;
-    }
-
-    // Accounts made with "Continue with ZetSite" have no password until the owner sets one.
-    if (!user.password) {
-      res.status(400).json({
-        success: false,
-        message: 'This account signs in with ZetSite. Use "Continue with ZetSite", or reset your password to add one.',
-      });
-      return;
-    }
-
-    const match = await bcrypt.compare(password, user.password);
-    if (!match) {
       res.status(400).json({ success: false, message: 'Invalid credentials' });
       return;
     }
@@ -334,7 +356,7 @@ export async function login(req: Request, res: Response) {
     }
 
     const userDto = await toUserDto(user as any);
-    res.status(200).json({ success: true, user: userDto, token });
+    res.status(200).json({ success: true, user: userDto, token, next });
   } catch (error) {
     res.status(500).json({ success: false, message: (error as Error).message });
   }
@@ -655,7 +677,7 @@ export async function changePassword(req: AuthenticatedRequest, res: Response) {
     }
 
     if (!user.password) {
-      res.status(400).json({ success: false, message: 'Your account has no password yet. Use "Forgot password" on the sign-in page to set one.' });
+      res.status(400).json({ success: false, message: 'You sign in with your ZetSite account, so change your password on ZetSite. It works here too.' });
       return;
     }
 

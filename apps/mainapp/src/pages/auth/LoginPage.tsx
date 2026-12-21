@@ -33,12 +33,13 @@ export function LoginPage() {
     setError('');
     setSubmitting(true);
     try {
-      const user = await login(email, password);
+      const { user, next } = await login(email, password);
+      const target = next ?? '/home';
       if (!isLocalDevHost && user.isOnboarded && user.businessUrl && window.location.origin !== user.businessUrl) {
-        window.location.assign(`${user.businessUrl}/home`);
+        window.location.assign(`${user.businessUrl}${target}`);
         return;
       }
-      navigate(user.isOnboarded ? '/home' : '/onboarding', { replace: true });
+      navigate(user.isOnboarded ? target : '/onboarding', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign in.');
     } finally {
@@ -50,7 +51,7 @@ export function LoginPage() {
     <AuthLayout>
       <div className="mb-8">
         <h2 className="text-2xl font-bold tracking-tight text-slate-900">Welcome back</h2>
-        <p className="mt-1.5 text-sm text-slate-500">Sign in to your ZetSales workspace.</p>
+        <p className="mt-1.5 text-sm text-slate-500">Sign in to your ZetSales workspace. Your ZetSite email and password work here too.</p>
       </div>
 
       {error && (

@@ -11,7 +11,7 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import { ObjectId } from 'mongodb';
+import { ObjectId, type Document, type WithId } from 'mongodb';
 import { env } from '@zetsales/config/validateEnv';
 import type { TeamRole } from '@zetsales/shared';
 import { getDb } from '../utils/db.js';
@@ -112,6 +112,137 @@ async function attachStore(userId: string, grant: ZetSiteGrant): Promise<{ store
   return { storeId: data.storeId, isNew: !!data.isNew };
 }
 
+type ZetSiteOwner = { id: string; email: string };
+type ZetSiteStore = { id: string; name: string; slug: string };
+
+export type ZetSiteAccountOutcome =
+  | { ok: true; user: WithId<Document>; destination: string }
+  | { ok: false; reason: 'link-required' | 'failed' };
+
+/**
+ * Finds (or makes) the ZetSales user for a ZetSite account, gives them a business made from their
+ * store if they have none, and makes sure that store is connected. Shared by "Continue with
+ * ZetSite" and by signing in here with a ZetSite email and password.
+ *
+ * `getGrant` supplies the store's access token, and is only called when the connection has to be
+ * saved: always when `alwaysConnect` (the OAuth flow, where zetsite has just replaced the token),
+ * otherwise only if the business doesn't have this store connected yet.
+ */
+export async function prepareZetSiteAccount(
+  owner: ZetSiteOwner,
+  store: ZetSiteStore | null,
+  getGrant: () => Promise<ZetSiteGrant | null>,
+  alwaysConnect: boolean
+): Promise<ZetSiteAccountOutcome> {
+  const db = getDb();
+  const users = db.collection('users');
+  let user = await users.findOne({ zetsiteUserId: owner.id });
+
+  if (!user) {
+    const email = owner.email.trim().toLowerCase();
+    if (await users.findOne({ email }, { projection: { _id: 1 } })) return { ok: false, reason: 'link-required' };
+    try {
+      const inserted = await users.insertOne({
+        email,
+        password: null,
+        authProvider: 'zetsite',
+        zetsiteUserId: owner.id,
+        zetsiteEmail: owner.email,
+        isVerified: true,
+        tenantId: null,
+        isOnboarded: false,
+        role: null,
+        createdAt: new Date(),
+      });
+      user = await users.findOne({ _id: inserted.insertedId });
+    } catch {
+      // Lost a race with another sign-up using this email or ZetSite account.
+      return { ok: false, reason: 'link-required' };
+    }
+  }
+  if (!user) return { ok: false, reason: 'failed' };
+
+  // No business yet: make it from the ZetSite store instead of showing the onboarding form.
+  if (!user.tenantId) {
+    const name = store?.name || 'My store';
+    const slug = await createUniqueBusinessSlug(name);
+    const business = await db.collection('businesses').insertOne({
+      ownerId: user._id,
+      name,
+      slug,
+      businessType: null,
+      phone: null,
+      channels: ['Website'],
+      monthlyOrders: null,
+      teamSize: null,
+      currency: 'BDT',
+      country: 'Bangladesh',
+      installedPlugins: [],
+      createdVia: 'zetsite',
+      createdAt: new Date(),
+    });
+    const tenantId = business.insertedId.toString();
+    await users.updateOne({ _id: user._id }, { $set: { tenantId, isOnboarded: true, role: 'owner', updatedAt: new Date() } });
+    user = { ...user, tenantId, isOnboarded: true, role: 'owner' };
+  }
+
+  if (!store) return { ok: true, user, destination: '/home' };
+  const connected = await db
+    .collection('stores')
+    .findOne({ tenantId: String(user.tenantId), platform: 'zetsite', shopDomain: store.slug, status: 'connected' }, { projection: { _id: 1 } });
+  if (connected && !alwaysConnect) return { ok: true, user, destination: '/home' };
+
+  let destination = '/home';
+  try {
+    const grant = await getGrant();
+    if (!grant) throw new Error('ZetSite did not hand over store access');
+    const attached = await attachStore(user._id.toString(), grant);
+    if (attached?.isNew) destination = `/setup/zetsite?store=${attached.storeId}`;
+  } catch (err) {
+    logger.warn(`[zetsite login] could not connect store for user ${user._id}: ${(err as Error).message}`);
+    destination = '/setup/zetsite?error=connect';
+  }
+  return { ok: true, user, destination };
+}
+
+export async function startZetSiteSession(req: Request, res: Response, user: WithId<Document>) {
+  await notifyIfNewDevice(user as unknown as { _id: ObjectId; refreshTokens?: Array<{ userAgent: string | null }> }, req);
+  const tenantId = user.tenantId ? String(user.tenantId) : null;
+  setAuthCookie(res, signToken(user._id.toString(), user.email, tenantId, (user.role as TeamRole | undefined) ?? null));
+  await issueRefreshSession(res, user._id.toString(), req);
+}
+
+/**
+ * Checks an email and password against ZetSite, the one account system. Null when they're wrong
+ * or ZetSite can't be asked. With `issueToken`, ZetSite also hands over the store's access token
+ * (replacing the old one), so only ask for it when the store must be connected.
+ */
+export async function checkZetSiteCredentials(
+  email: string,
+  password: string,
+  issueToken = false
+): Promise<{ owner: ZetSiteOwner; store: ZetSiteStore | null; accessToken: string | null } | null> {
+  const base = zetsiteBase();
+  if (!base) return null;
+  try {
+    const res = await fetch(`${base}/api/v1/auth/integrations/credentials`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Integration-Secret': process.env.ZETSITE_INTEGRATION_SECRET! },
+      body: JSON.stringify({ email, password, issueToken }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      if (res.status !== 401) logger.warn(`[zetsite login] credential check failed (${res.status})`);
+      return null;
+    }
+    const data = (await res.json()) as { owner?: ZetSiteOwner; store?: ZetSiteStore | null; accessToken?: string | null };
+    return data.owner?.id ? { owner: data.owner, store: data.store ?? null, accessToken: data.accessToken ?? null } : null;
+  } catch (err) {
+    logger.warn(`[zetsite login] could not reach ZetSite: ${(err as Error).message}`);
+    return null;
+  }
+}
+
 export async function zetsiteLoginCallback(req: Request, res: Response) {
   const { code, state, error } = req.query as { code?: string; state?: string; error?: string };
   const cookieNonce = req.cookies?.[NONCE_COOKIE];
@@ -142,77 +273,21 @@ export async function zetsiteLoginCallback(req: Request, res: Response) {
   if (!grant.owner?.id) return fail('unsupported');
 
   try {
-    const db = getDb();
-    const users = db.collection('users');
-    let user = await users.findOne({ zetsiteUserId: grant.owner.id });
-
-    if (!user) {
-      const email = grant.owner.email.trim().toLowerCase();
-      if (await users.findOne({ email }, { projection: { _id: 1 } })) return fail('link-required');
-      try {
-        const now = new Date();
-        const inserted = await users.insertOne({
-          email,
-          password: null,
-          authProvider: 'zetsite',
-          zetsiteUserId: grant.owner.id,
-          zetsiteEmail: grant.owner.email,
-          isVerified: true,
-          tenantId: null,
-          isOnboarded: false,
-          role: null,
-          createdAt: now,
-        });
-        user = await users.findOne({ _id: inserted.insertedId });
-      } catch {
-        // Lost a race with another sign-up using this email or ZetSite account.
-        return fail('link-required');
-      }
-    }
-    if (!user) return fail('failed');
-
-    // No business yet: make it from the ZetSite store instead of showing the onboarding form.
-    if (!user.tenantId) {
-      const slug = await createUniqueBusinessSlug(grant.storeName || 'My store');
-      const business = await db.collection('businesses').insertOne({
-        ownerId: user._id,
-        name: grant.storeName || 'My store',
-        slug,
-        businessType: null,
-        phone: null,
-        channels: ['Website'],
-        monthlyOrders: null,
-        teamSize: null,
-        currency: 'BDT',
-        country: 'Bangladesh',
-        installedPlugins: [],
-        createdVia: 'zetsite',
-        createdAt: new Date(),
-      });
-      const tenantId = business.insertedId.toString();
-      await users.updateOne({ _id: user._id }, { $set: { tenantId, isOnboarded: true, role: 'owner', updatedAt: new Date() } });
-      user = { ...user, tenantId, isOnboarded: true, role: 'owner' };
-    }
-
     // zetsite issued a fresh store token with this sign-in (and retired the old one), so the
     // connection is saved every time, not only the first.
-    let destination = '/home';
-    try {
-      const attached = await attachStore(user._id.toString(), grant);
-      if (attached?.isNew) destination = `/setup/zetsite?store=${attached.storeId}`;
-    } catch (err) {
-      logger.warn(`[zetsite login] could not connect store for user ${user._id}: ${(err as Error).message}`);
-      destination = '/setup/zetsite?error=connect';
-    }
+    const outcome = await prepareZetSiteAccount(
+      grant.owner,
+      { id: grant.storeId, name: grant.storeName, slug: grant.storeSlug },
+      async () => grant,
+      true
+    );
+    if (!outcome.ok) return fail(outcome.reason);
 
-    await notifyIfNewDevice(user as { _id: ObjectId; refreshTokens?: Array<{ userAgent: string | null }> }, req);
-    const tenantId = user.tenantId ? String(user.tenantId) : null;
-    setAuthCookie(res, signToken(user._id.toString(), user.email, tenantId, (user.role as TeamRole | undefined) ?? null));
-    await issueRefreshSession(res, user._id.toString(), req);
-
-    const business = tenantId ? await db.collection('businesses').findOne({ _id: new ObjectId(tenantId) }, { projection: { slug: 1 } }) : null;
+    await startZetSiteSession(req, res, outcome.user);
+    const tenantId = outcome.user.tenantId ? String(outcome.user.tenantId) : null;
+    const business = tenantId ? await getDb().collection('businesses').findOne({ _id: new ObjectId(tenantId) }, { projection: { slug: 1 } }) : null;
     const origin = business?.slug ? workspaceUrlForSlug(business.slug) : appUrl();
-    res.redirect(`${origin}${destination}`);
+    res.redirect(`${origin}${outcome.destination}`);
   } catch (err) {
     logger.error(`[zetsite login] callback failed: ${(err as Error).message}`);
     fail('failed');
