@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Check, Loader2, Lock } from 'lucide-react';
 import clsx from 'clsx';
 import { AuthLayout } from '../../components/auth/AuthLayout';
+import { PasswordInput } from '../../components/ui/PasswordInput';
 import { useAuth } from '../../context/AuthContext';
 import { getInvitePreview, acceptInvite } from '../../lib/teamApi';
 import { ROLE_DEFINITIONS, type AcceptInvitePreviewDTO } from '@zetsales/shared';
@@ -100,8 +101,7 @@ export function AcceptInvitePage() {
           <label className="mb-1.5 block text-sm font-medium text-slate-700">Password</label>
           <div className="relative">
             <Lock size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="password"
+            <PasswordInput
               required
               autoFocus
               value={password}

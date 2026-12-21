@@ -2,6 +2,7 @@ import { env } from '@zetsales/config/validateEnv';
 import './instrument.js';
 import app from './app.js';
 import { connectDb, client } from './utils/db.js';
+import { ensureCodeIndexes } from './utils/emailCodes.js';
 import logger from './utils/logger.js';
 
 const PORT = Number(env.PORT) || 3001;
@@ -11,6 +12,7 @@ async function startServer() {
   try {
     logger.info(`Starting in ${process.env.NODE_ENV || 'development'} mode`);
     await connectDb();
+    await ensureCodeIndexes();
 
     server = app.listen(PORT, '0.0.0.0', () => {
       logger.info(`Auth service running on port ${PORT}`);

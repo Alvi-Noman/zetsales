@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Loader2, Lock, Mail } from 'lucide-react';
 import { AuthLayout } from '../../components/auth/AuthLayout';
+import { PasswordInput } from '../../components/ui/PasswordInput';
 import { useAuth } from '../../context/AuthContext';
 import { isLocalDevHost } from '../../lib/isLocalDevHost';
 import { ZetSiteSignInButton, useZetSiteSignInError } from '../../components/auth/ZetSiteSignIn';
@@ -88,8 +89,7 @@ export function LoginPage() {
           </div>
           <div className="relative">
             <Lock size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="password"
+            <PasswordInput
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}

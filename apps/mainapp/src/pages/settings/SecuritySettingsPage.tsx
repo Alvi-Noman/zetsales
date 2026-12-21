@@ -6,6 +6,7 @@ import { useToast } from "../../components/ui/ToastProvider";
 import { parseUserAgent } from "../../lib/parseUserAgent";
 import { relativeTime } from "../../components/orders/time";
 import { PageTitle } from "../../components/layout/PageTitle";
+import { PasswordInput } from "../../components/ui/PasswordInput";
 
 export function SecuritySettingsPage() {
   const { push } = useToast();
@@ -74,7 +75,7 @@ export function SecuritySettingsPage() {
   };
 
   const inputClass =
-    "mt-3 w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400";
+    "w-full rounded-md border border-slate-200 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400";
 
   return (
     <div className="zs-page">
@@ -91,38 +92,41 @@ export function SecuritySettingsPage() {
             <label className="mt-4 block text-xs font-semibold text-slate-600" htmlFor="current-password">
               Current password
             </label>
-            <input
-              id="current-password"
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              className={inputClass}
-              autoComplete="current-password"
-            />
+            <div className="relative mt-3">
+              <PasswordInput
+                id="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                autoComplete="current-password"
+                className={inputClass}
+              />
+            </div>
 
             <label className="mt-4 block text-xs font-semibold text-slate-600" htmlFor="new-password">
               New password
             </label>
-            <input
-              id="new-password"
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className={inputClass}
-              autoComplete="new-password"
-            />
+            <div className="relative mt-3">
+              <PasswordInput
+                id="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                autoComplete="new-password"
+                className={inputClass}
+              />
+            </div>
 
             <label className="mt-4 block text-xs font-semibold text-slate-600" htmlFor="confirm-password">
               Confirm new password
             </label>
-            <input
-              id="confirm-password"
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              className={inputClass}
-              autoComplete="new-password"
-            />
+            <div className="relative mt-3">
+              <PasswordInput
+                id="confirm-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                autoComplete="new-password"
+                className={inputClass}
+              />
+            </div>
             {mismatch && <p className="mt-1.5 text-[11px] font-medium text-rose-600">Passwords don't match.</p>}
 
             <button

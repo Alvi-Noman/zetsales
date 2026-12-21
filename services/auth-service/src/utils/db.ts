@@ -50,8 +50,6 @@ export async function connectDb() {
   await db.collection('businesses').createIndex({ slug: 1 }, { unique: true, sparse: true });
   await db.collection('teamInvites').createIndex({ token: 1 }, { unique: true });
   await db.collection('teamInvites').createIndex({ tenantId: 1, email: 1 });
-  await db.collection('signup_codes').createIndex({ email: 1 }, { unique: true });
-  await db.collection('signup_codes').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   logger.info('Indexes ensured on MongoDB.');
 }
 

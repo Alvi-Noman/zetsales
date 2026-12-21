@@ -6,8 +6,8 @@ import { ObjectId } from 'mongodb';
 import { z } from 'zod';
 import { env } from '@zetsales/config/validateEnv';
 import { getDb } from '../utils/db.js';
-import { sendPasswordResetEmail } from '../utils/mailer.js';
-import { claimSignupCode, EMAIL_PATTERN } from './signupCodeController.js';
+import { sendPasswordResetCodeEmail } from '../utils/mailer.js';
+import { claimCode, CODE_MINUTES, EMAIL_PATTERN, issueCode, WAIT_BETWEEN_S } from '../utils/emailCodes.js';
 import type { AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import type { BusinessProfileDTO, NotificationDTO, SessionDTO, TeamRole, UserDTO } from '@zetsales/shared';
 import {
@@ -231,7 +231,7 @@ export async function signup(req: Request, res: Response) {
     }
 
     // The emailed code proves the address is theirs; checked last so it's only used up on success.
-    const wrongCode = await claimSignupCode(email.toLowerCase(), code);
+    const wrongCode = await claimCode('signup', email.toLowerCase(), code);
     if (wrongCode) {
       res.status(wrongCode.status).json({ success: false, expired: wrongCode.expired, message: wrongCode.message });
       return;
@@ -706,14 +706,13 @@ export async function changePassword(req: AuthenticatedRequest, res: Response) {
   }
 }
 
-const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
-
 const forgotPasswordSchema = z.object({
   email: z.string().trim().email('Enter a valid email address'),
 });
 
-// Always responds success regardless of whether the email matches an account — otherwise the
-// response itself would let a caller enumerate which emails have ZetSales accounts.
+// A forgotten password: a 6-digit code is emailed (see utils/emailCodes.ts), then typed back
+// with the new password. Always responds the same whether or not the email has an account —
+// otherwise the response itself would let a caller enumerate which emails have ZetSales accounts.
 export async function requestPasswordReset(req: Request, res: Response) {
   try {
     const parsed = forgotPasswordSchema.safeParse(req.body);
@@ -722,41 +721,30 @@ export async function requestPasswordReset(req: Request, res: Response) {
       return;
     }
 
-    const db = getDb();
     const email = parsed.data.email.toLowerCase();
-    const user = await db.collection('users').findOne({ email });
+    res.status(200).json({ success: true, resendIn: WAIT_BETWEEN_S, message: 'If that email has an account, a code has been sent.' });
 
-    if (user) {
-      const token = crypto.randomBytes(32).toString('hex');
-      await db.collection('passwordResets').insertOne({
-        userId: user._id,
-        tokenHash: hashToken(token),
-        expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
-        used: false,
-        createdAt: new Date(),
-      });
-
-      const business = user.tenantId ? await db.collection('businesses').findOne({ _id: new ObjectId(user.tenantId) }) : null;
-      const base = business?.slug ? workspaceUrlForSlug(business.slug) : process.env.FRONTEND_URL || 'http://localhost:3000';
-      const resetUrl = `${base}/reset-password?token=${token}`;
-
-      try {
-        await sendPasswordResetEmail(email, resetUrl);
-      } catch (error) {
-        // Delivery failure shouldn't surface to the caller (would reveal the email exists) —
-        // logged here so it's still visible in server logs for debugging.
-        console.error('[requestPasswordReset] failed to send email:', (error as Error).message);
-      }
+    const user = await getDb().collection('users').findOne({ email }, { projection: { _id: 1 } });
+    if (!user) return;
+    const issued = await issueCode('reset', email);
+    // Too soon or too many: nothing is sent, and the reply above doesn't say so.
+    if (!('code' in issued)) return;
+    try {
+      await sendPasswordResetCodeEmail(email, issued.code, CODE_MINUTES);
+    } catch (error) {
+      await issued.discard();
+      // Delivery failure isn't shown to the caller (it would reveal the email exists).
+      console.error('[requestPasswordReset] failed to send email:', (error as Error).message);
     }
-
-    res.status(200).json({ success: true, message: 'If that email has an account, a reset link has been sent.' });
   } catch (error) {
-    res.status(500).json({ success: false, message: (error as Error).message });
+    if (!res.headersSent) res.status(500).json({ success: false, message: (error as Error).message });
+    else console.error('[requestPasswordReset]', (error as Error).message);
   }
 }
 
 const resetPasswordSchema = z.object({
-  token: z.string().min(1, 'Reset token is required'),
+  email: z.string().trim().email('Enter a valid email address'),
+  code: z.string().min(1, 'Enter the 6-digit code we emailed you'),
   newPassword: z.string().min(8, 'New password must be at least 8 characters'),
 });
 
@@ -769,18 +757,21 @@ export async function resetPassword(req: Request, res: Response) {
     }
 
     const db = getDb();
-    const tokenHash = hashToken(parsed.data.token);
-    const reset = await db.collection('passwordResets').findOne({ tokenHash, used: false });
-
-    if (!reset || new Date(reset.expiresAt).getTime() < Date.now()) {
-      res.status(400).json({ success: false, message: 'This reset link is invalid or has expired.' });
+    const email = parsed.data.email.toLowerCase();
+    // No account means no code was sent, which reads the same as an expired one.
+    const user = await db.collection('users').findOne({ email }, { projection: { _id: 1 } });
+    const problem = user
+      ? await claimCode('reset', email, parsed.data.code)
+      : { status: 410, expired: true, message: 'This code has expired. Ask for a new one.' };
+    if (problem) {
+      res.status(problem.status).json({ success: false, expired: problem.expired, message: problem.message });
       return;
     }
 
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(parsed.data.newPassword, salt);
-    await db.collection('users').updateOne({ _id: reset.userId }, { $set: { password: hashedPassword, updatedAt: new Date() } });
-    await db.collection('passwordResets').updateOne({ _id: reset._id }, { $set: { used: true } });
+    // Signs out every device: whoever knew the old password loses their session too.
+    await db.collection('users').updateOne({ _id: user!._id }, { $set: { password: hashedPassword, refreshTokens: [], updatedAt: new Date() } });
 
     res.status(200).json({ success: true, message: 'Password updated. You can now sign in.' });
   } catch (error) {
