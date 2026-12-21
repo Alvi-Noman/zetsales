@@ -42,6 +42,7 @@ api.interceptors.response.use(
     }
 
     const message = err.response?.data?.message || err.message || 'Something went wrong';
-    return Promise.reject(new Error(message));
+    // The body stays on the error for callers that need more than the message (e.g. resendIn).
+    return Promise.reject(Object.assign(new Error(message), { status: err.response?.status, data: err.response?.data }));
   }
 );

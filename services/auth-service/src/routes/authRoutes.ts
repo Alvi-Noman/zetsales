@@ -19,10 +19,13 @@ import {
   markAllNotificationsRead,
 } from '../controllers/authController.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
+import { sendSignupCode } from '../controllers/signupCodeController.js';
 import { zetsiteLoginStart, zetsiteLoginCallback } from '../controllers/zetsiteLoginController.js';
 
 const router: Router = Router();
 
+// Signup is two calls: email a code, then sign up with it (limited with /signup in app.ts).
+router.post('/signup/code', sendSignupCode);
 router.post('/signup', signup);
 router.post('/login', login);
 router.post('/logout', logout);

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { env } from '@zetsales/config/validateEnv';
 import { getDb } from '../utils/db.js';
 import { sendPasswordResetEmail } from '../utils/mailer.js';
+import { claimSignupCode, EMAIL_PATTERN } from './signupCodeController.js';
 import type { AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import type { BusinessProfileDTO, NotificationDTO, SessionDTO, TeamRole, UserDTO } from '@zetsales/shared';
 import {
@@ -210,9 +211,10 @@ export async function toUserDto(user: {
 
 export async function signup(req: Request, res: Response) {
   try {
-    const { email, password } = req.body;
+    const { password, code } = req.body;
+    const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
 
-    if (!email || !password) {
+    if (!EMAIL_PATTERN.test(email) || !password) {
       res.status(400).json({ success: false, message: 'Email and password are required' });
       return;
     }
@@ -225,6 +227,13 @@ export async function signup(req: Request, res: Response) {
     const existing = await db.collection('users').findOne({ email: email.toLowerCase() });
     if (existing) {
       res.status(400).json({ success: false, message: 'Email is already registered' });
+      return;
+    }
+
+    // The emailed code proves the address is theirs; checked last so it's only used up on success.
+    const wrongCode = await claimSignupCode(email.toLowerCase(), code);
+    if (wrongCode) {
+      res.status(wrongCode.status).json({ success: false, expired: wrongCode.expired, message: wrongCode.message });
       return;
     }
 
