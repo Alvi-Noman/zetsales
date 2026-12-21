@@ -141,6 +141,32 @@ export async function fetchZetSiteOrders(accessToken: string, page = 1): Promise
   return res.data;
 }
 
+// Checkouts a shopper started but didn't finish. Null from a zetsite too old to list them.
+export async function fetchZetSiteCheckouts(accessToken: string, page = 1): Promise<{ checkouts: ZetSiteCheckout[]; total: number; hasMore: boolean } | null> {
+  try {
+    const res = await axios.get(`${apiBase()}/api/v1/integrations/checkouts`, { headers: authHeaders(accessToken), params: { page }, timeout: 15_000 });
+    return res.data;
+  } catch (err) {
+    if ((err as { response?: { status?: number } }).response?.status === 404) return null;
+    throw err;
+  }
+}
+
+export interface ZetSiteCheckout {
+  id: string;
+  title: string;
+  image: string | null;
+  sku: string | null;
+  variantLabel: string | null;
+  quantity: number;
+  unitPrice: number;
+  customer: { name: string; phone: string; address: string };
+  subtotal: number;
+  total: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export async function fetchZetSiteStore(accessToken: string): Promise<{ name: string; url: string }> {
   const res = await axios.get(`${apiBase()}/api/v1/integrations/store`, { headers: authHeaders(accessToken), timeout: 10_000 });
   return res.data;

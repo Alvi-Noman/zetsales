@@ -124,6 +124,8 @@ export interface ZetSiteCheckoutWebhook {
   subtotal: number;
   total: number;
   createdAt: string;
+  // When the shopper last touched it; sent since the bulk import, absent on older events.
+  updatedAt?: string;
 }
 
 // zetsite sends a checkout as soon as the shopper has typed a phone number, and again as they fill
@@ -144,7 +146,7 @@ export async function upsertZetSiteAbandonedCheckout(tenantId: string, storeId: 
         currency: 'BDT',
         reason: 'checkout_abandoned',
         checkoutUrl: null,
-        updatedAt: new Date(),
+        updatedAt: checkout.updatedAt ? new Date(checkout.updatedAt) : new Date(),
       },
       $setOnInsert: { tenantId, storeId, externalId: checkout.id, createdAt: new Date(checkout.createdAt) },
     },

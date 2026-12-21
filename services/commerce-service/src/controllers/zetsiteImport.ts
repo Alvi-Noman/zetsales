@@ -2,7 +2,8 @@ import { ObjectId } from 'mongodb';
 import { getDb } from '../utils/db.js';
 import { decryptSecret } from '../utils/crypto.js';
 import logger from '../utils/logger.js';
-import { fetchZetSiteOrders, fetchZetSiteProducts, fetchZetSiteStore, type ZetSiteProduct } from '../integrations/zetsiteClient.js';
+import { fetchZetSiteCheckouts, fetchZetSiteOrders, fetchZetSiteProducts, fetchZetSiteStore, type ZetSiteProduct } from '../integrations/zetsiteClient.js';
+import { upsertZetSiteAbandonedCheckout } from './abandonedCheckoutsController.js';
 import { hasZetSiteStock, STOCK_PRODUCT_FIELDS, syncProductStock, type ZetSiteStockProduct } from '../integrations/zetsiteStock.js';
 import type { ZetSiteOrderWebhook } from '../integrations/orderStatusMapper.js';
 import { upsertZetSiteOrder } from './ordersController.js';
@@ -110,6 +111,11 @@ export async function syncZetSiteStore(storeId: string): Promise<void> {
         await tracker.tick();
       }
 
+      // Extra, not essential: a hiccup here mustn't fail the whole import.
+      await importCheckouts(accessToken, store.tenantId, storeId).catch((err) =>
+        logger.warn(`[zetsite] Could not import incomplete orders for ${storeId}: ${(err as Error).message}`)
+      );
+
       await tracker.phase('stock');
 
       // First time since connecting: the merchant kept stock on zetsite until now, so its count is
@@ -132,6 +138,27 @@ export async function syncZetSiteStore(storeId: string): Promise<void> {
   } finally {
     syncing.delete(storeId);
   }
+}
+
+// Incomplete orders: checkouts started on zetsite but not finished. Live events only carry new
+// ones, so the ones from before the store was connected come in here. Ones zetsite no longer has
+// (placed, or deleted there while nothing was listening) are removed, but only after a full read.
+async function importCheckouts(accessToken: string, tenantId: string, storeId: string) {
+  const startedAt = new Date();
+  const seen: string[] = [];
+  for (let page = 1, hasMore = true; hasMore; page += 1) {
+    const result = await fetchZetSiteCheckouts(accessToken, page);
+    if (!result) return; // zetsite can't list them yet
+    for (const checkout of result.checkouts) {
+      await upsertZetSiteAbandonedCheckout(tenantId, storeId, checkout);
+      seen.push(checkout.id);
+    }
+    hasMore = result.hasMore;
+  }
+  // Anything touched since the read began came in live meanwhile, and stays.
+  await getDb()
+    .collection('abandonedCheckouts')
+    .deleteMany({ tenantId, storeId, platform: 'zetsite', externalId: { $nin: seen }, updatedAt: { $lt: startedAt } });
 }
 
 function withOpenUnits(product: ZetSiteProduct, openUnits: Map<string, number>): ZetSiteProduct {
