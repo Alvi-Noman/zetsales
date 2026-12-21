@@ -70,11 +70,12 @@ export function zetsiteLoginStart(_req: Request, res: Response) {
     return;
   }
 
-  // The nonce ties the callback to this browser, so nobody can sign someone else into the
-  // attacker's own account by sending them a callback link.
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const state = jwt.sign({ purpose: 'zetsite-login', nonce }, env.JWT_SECRET, { expiresIn: STATE_TTL_MS / 1000 });
-  res.cookie(NONCE_COOKIE, nonce, { ...nonceCookieOptions(), maxAge: STATE_TTL_MS });
+  // The state is a random nonce also kept in a cookie: the callback must bring back the same one,
+  // which ties it to this browser, so nobody can sign someone else into the attacker's own account
+  // by sending them a callback link. The cookie's lifetime is the attempt's lifetime. Kept short on
+  // purpose: zetsite caps the state it passes back.
+  const state = crypto.randomBytes(16).toString('hex');
+  res.cookie(NONCE_COOKIE, state, { ...nonceCookieOptions(), maxAge: STATE_TTL_MS });
 
   const url = new URL(`${base}/oauth/authorize`);
   url.searchParams.set('redirect_uri', zetsiteLoginRedirectUri());
@@ -123,10 +124,11 @@ export async function zetsiteLoginCallback(req: Request, res: Response) {
   if (!base) return fail('unavailable');
   if (!code || !state) return fail('failed');
 
-  try {
-    const decoded = jwt.verify(state, env.JWT_SECRET) as { purpose?: string; nonce?: string };
-    if (decoded.purpose !== 'zetsite-login' || !decoded.nonce || decoded.nonce !== cookieNonce) return fail('expired');
-  } catch {
+  if (
+    typeof cookieNonce !== 'string' ||
+    cookieNonce.length !== state.length ||
+    !crypto.timingSafeEqual(Buffer.from(cookieNonce), Buffer.from(state))
+  ) {
     return fail('expired');
   }
 

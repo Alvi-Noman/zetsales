@@ -615,9 +615,11 @@ export async function zetsiteOAuthStart(req: AuthenticatedRequest, res: Response
     return;
   }
 
-  // userId rides along so the callback can link this ZetSales user to the ZetSite account that
-  // approves — after that, "Continue with ZetSite" on the sign-in page works for them too.
-  const state = jwt.sign({ tenantId: req.user!.tenantId, userId: req.user!.id }, env.JWT_SECRET, { expiresIn: '15m' });
+  // The user id rides along so the callback can link this ZetSales user to the ZetSite account
+  // that approves; after that, "Continue with ZetSite" on the sign-in page works for them too.
+  // One-letter claims and no iat keep the state under 200 characters, which older zetsite
+  // builds cut it to.
+  const state = jwt.sign({ t: req.user!.tenantId, u: req.user!.id }, env.JWT_SECRET, { expiresIn: '15m', noTimestamp: true });
   res.redirect(buildZetSiteAuthorizeUrl(state));
 }
 
@@ -683,12 +685,15 @@ export async function zetsiteOAuthCallback(req: AuthenticatedRequest, res: Respo
   }
 
   try {
-    const decoded = jwt.verify(state, env.JWT_SECRET) as { tenantId: string; userId?: string };
+    // `tenantId` is the claim name states had before; accepted until those 15-minute states are gone.
+    const decoded = jwt.verify(state, env.JWT_SECRET) as { t?: string; u?: string; tenantId?: string };
+    const tenantId = decoded.t ?? decoded.tenantId;
+    if (!tenantId) throw new Error('state has no tenant');
     const exchanged = await exchangeZetSiteCode(code);
 
-    await attachZetSiteStore(decoded.tenantId, exchanged);
-    if (decoded.userId) {
-      await linkZetSiteAccount(decoded.userId, exchanged.owner).catch((err) =>
+    await attachZetSiteStore(tenantId, exchanged);
+    if (decoded.u) {
+      await linkZetSiteAccount(decoded.u, exchanged.owner).catch((err) =>
         logger.warn(`[zetsite connect] could not link account: ${(err as Error).message}`)
       );
     }
