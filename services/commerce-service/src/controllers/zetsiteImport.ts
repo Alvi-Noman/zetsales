@@ -82,8 +82,9 @@ export async function syncZetSiteStore(storeId: string): Promise<void> {
       for (const order of orders) {
         if (order.status === 'cancelled') continue;
         for (const line of order.items ?? [order]) {
-          if (line.productId == null || line.variantIndex == null) continue;
-          const key = `${line.productId}:${line.variantIndex}`;
+          if (line.productId == null) continue;
+          // A product without options has no variant index; its stock is the product's own.
+          const key = `${line.productId}:${line.variantIndex ?? 'product'}`;
           openUnits.set(key, (openUnits.get(key) ?? 0) + line.quantity);
         }
       }
@@ -134,8 +135,10 @@ export async function syncZetSiteStore(storeId: string): Promise<void> {
 }
 
 function withOpenUnits(product: ZetSiteProduct, openUnits: Map<string, number>): ZetSiteProduct {
+  const ownOpen = openUnits.get(`${product.id}:product`) ?? 0;
   return {
     ...product,
+    available: typeof product.available === 'number' ? product.available + ownOpen : product.available,
     variants: (product.variants ?? []).map((v, index) => ({ ...v, available: (v.available ?? 0) + (openUnits.get(`${product.id}:${index}`) ?? 0) })),
   };
 }

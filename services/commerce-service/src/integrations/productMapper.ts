@@ -181,7 +181,8 @@ export function mapZetSiteProduct(p: ZetSiteProduct, storeUrl?: string | null): 
             title: p.title,
             price: p.price ?? 0,
             compareAtPrice: p.compareAtPrice ?? null,
-            inventory: null,
+            // Its stock sits on the product there; null when zetsite doesn't count it.
+            inventory: p.available == null || isUncountedZetSiteStock(p.available) ? null : p.available,
             optionValues: [],
             image: null,
           },

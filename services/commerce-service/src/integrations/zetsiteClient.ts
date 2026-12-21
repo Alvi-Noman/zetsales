@@ -89,6 +89,8 @@ export interface ZetSiteProduct {
   price?: number;
   compareAtPrice?: number;
   sku: string;
+  // Stock of a product without options; null when zetsite doesn't count it (no limit).
+  available?: number | null;
   options: { name: string; values: string[] }[];
   variants: ZetSiteVariant[];
   createdAt: string;
@@ -221,7 +223,12 @@ function toZetSiteBody(input: ZetSiteProductWriteInput, existingVariants: { opti
 }
 
 export async function createZetSiteProduct(accessToken: string, input: ZetSiteProductWriteInput, collectionIds: string[] = []): Promise<ZetSiteProduct> {
-  const res = await axios.post(`${apiBase()}/api/v1/integrations/products`, { ...toZetSiteBody(input), collections: collectionIds }, { headers: authHeaders(accessToken) });
+  const body = toZetSiteBody(input);
+  // A new product without options starts with the quantity given here; with none it isn't counted
+  // (no limit), the same as a variant. Afterwards the stock sync keeps it in step.
+  const [only] = input.variants;
+  const simpleStock = body.variants.length === 0 && only?.initialQuantity != null ? { available: only.initialQuantity } : {};
+  const res = await axios.post(`${apiBase()}/api/v1/integrations/products`, { ...body, ...simpleStock, collections: collectionIds }, { headers: authHeaders(accessToken) });
   return res.data.product;
 }
 

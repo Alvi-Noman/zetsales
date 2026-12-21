@@ -20,8 +20,9 @@ export type ZetSiteStockProduct = { _id: ObjectId; externalId: string; title: st
 
 export const STOCK_PRODUCT_FIELDS = { externalId: 1, title: 1, variants: 1, zetsiteStock: 1 };
 
-// A product without options isn't counted on zetsite, so there is nothing to keep in step.
-export const hasZetSiteStock = (p: ZetSiteStockProduct) => (p.variants ?? []).some((v) => v.optionValues?.length);
+// Every product: zetsite shows a product without options as one variant with no option values,
+// counted on the product itself (or not counted, which reads as uncounted stock, like a variant).
+export const hasZetSiteStock = (p: ZetSiteStockProduct) => (p.variants ?? []).length > 0;
 
 /** Units that can be ordered, per product id and variant id. Variants with no stock record are left out. */
 export async function sellableStock(tenantId: string, storeId: string, products: ZetSiteStockProduct[]): Promise<Map<string, Map<string, number>>> {
@@ -47,18 +48,24 @@ export async function sellableStock(tenantId: string, storeId: string, products:
   // An order line names its variant by label, which stays put when variants are added or removed.
   const byLabel = new Map<string, { productId: string; variantId: string }>();
   const bySku = new Map<string, { productId: string; variantId: string }>();
+  // A line for a product without options has no variant label, only the product's SKU.
+  const simpleBySku = new Map<string, { productId: string; variantId: string }>();
   for (const p of products) {
     for (const v of p.variants ?? []) {
       const at = { productId: p._id.toString(), variantId: v.id };
       byLabel.set(`${p.externalId}|${v.title}`, at);
       if (v.sku) bySku.set(`${v.sku}|${v.title}`, at);
+      if (v.sku && !v.optionValues?.length && p.variants.length === 1) simpleBySku.set(v.sku, at);
     }
   }
   for (const order of waiting) {
     if (resolveInventoryState(order.stage, order.heldFromStage) !== 'none') continue;
     for (const line of order.lineItems ?? []) {
       const externalId = String(line.variantId ?? '').split(':')[0];
-      const at = byLabel.get(`${externalId}|${line.variant}`) ?? bySku.get(`${line.sku}|${line.variant}`);
+      const at =
+        byLabel.get(`${externalId}|${line.variant}`) ??
+        bySku.get(`${line.sku}|${line.variant}`) ??
+        (line.variant == null && line.sku ? simpleBySku.get(line.sku) : undefined);
       const product = at && free.get(at.productId);
       if (product?.has(at!.variantId)) product.set(at!.variantId, product.get(at!.variantId)! - (line.quantity || 0));
     }

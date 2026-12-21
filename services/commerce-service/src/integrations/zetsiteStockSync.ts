@@ -28,7 +28,7 @@ async function anythingChanged(tenantId: string, storeId: string, since: Date): 
     db.collection('inventoryLevels').findOne({ tenantId, updatedAt: { $gte: since } }, one),
     db.collection('orders').findOne({ platform: 'zetsite', updatedAt: { $gte: since }, tenantId, storeId }, one),
     // Cleared whenever the product itself changes.
-    db.collection('products').findOne({ tenantId, storeId, zetsiteStock: { $exists: false }, 'options.0': { $exists: true } }, one),
+    db.collection('products').findOne({ tenantId, storeId, zetsiteStock: { $exists: false } }, one),
   ]);
   return changed.some(Boolean);
 }
