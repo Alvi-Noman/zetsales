@@ -2139,6 +2139,14 @@ function buildOrderUpdate(current: any, patch: UpdateOrderPatch, actor: string |
     setFields.stage = stage;
     setFields.stageSource = 'manual';
     if (stage === 'On Hold') setFields.heldFromStage = current.stage;
+    // Moving back to Pending starts the order over: drop the hold/cancel/flag reasons it carried
+    // so it doesn't keep showing as held or cancelled-for-a-reason in Pending.
+    if (stage === 'Pending' && current.stage !== 'Pending') {
+      setFields.heldFromStage = null;
+      if (rest.holdReason === undefined) setFields.holdReason = null;
+      if (rest.cancelReason === undefined) setFields.cancelReason = null;
+      if (rest.flagReason === undefined) setFields.flagReason = null;
+    }
     // The "was a pre-order" breadcrumb only matters while the order is still sitting in Confirmed
     // waiting to be packed — once it actually advances (Processing and beyond), it's been dealt
     // with, so the flag clears rather than lingering as a stale "Restocked" tag. Not cleared on a
@@ -2154,7 +2162,8 @@ function buildOrderUpdate(current: any, patch: UpdateOrderPatch, actor: string |
     // reason it was flagged for has presumably been dealt with (someone called, stage changed).
     if (rest.isPriorityCall === undefined) { setFields.isPriorityCall = false; setFields.priorityNote = null; }
     const reason = rest.holdReason || rest.cancelReason || rest.flagReason;
-    const detail = [reason, rest.note].filter(Boolean).join(' — ') || 'Updated manually';
+    const movedBack = stage === 'Pending' && current.stage !== 'Pending' ? `Moved back from ${current.stage}` : null;
+    const detail = [movedBack, reason, rest.note].filter(Boolean).join(' — ') || 'Updated manually';
     historyEntry = { label: stage, detail, at: now, by: actor };
   } else if (rest.isPriorityCall !== undefined) {
     // Marking/unmarking priority on its own, with no stage change — the standalone "Mark priority" /
@@ -2232,6 +2241,24 @@ async function checkFulfillmentGate(tenantId: string, current: any, patch: Updat
   return readiness.ready ? null : readiness.reason;
 }
 
+// "Move back to Pending" — for an order confirmed, sent to packing or cancelled by mistake. Only
+// allowed while nothing has gone to a courier yet: once a consignment exists (tracking id), the
+// parcel is in the courier's hands and Pending would no longer be true. On Hold counts as the stage
+// it was held from. Stock it held is released by the usual inventory state-diff (Pending = none).
+const MOVE_TO_PENDING_FROM: OrderStage[] = ['Flagged', 'Confirmed', 'Processing', 'Cancelled'];
+
+function checkMoveToPendingGate(current: any, patch: UpdateOrderPatch): string | null {
+  if (patch.stage !== 'Pending' || current.stage === 'Pending') return null;
+  const effective: OrderStage = current.stage === 'On Hold' ? (current.heldFromStage ?? 'Pending') : current.stage;
+  if (effective !== 'Pending' && !MOVE_TO_PENDING_FROM.includes(effective)) {
+    return 'Only confirmed, packing, on-hold or cancelled orders can be moved back to Pending.';
+  }
+  if (current.courierTrackingId) {
+    return 'This order is already booked with a courier, so it can no longer go back to Pending.';
+  }
+  return null;
+}
+
 function checkCourierAssignmentGate(current: object, patch: UpdateOrderPatch): string | null {
   const currentStage = 'stage' in current ? current.stage : undefined;
   const requiresCourier =
@@ -2287,7 +2314,7 @@ export async function updateOrder(req: AuthenticatedRequest, res: Response) {
     return;
   }
 
-  const courierBlockReason = checkCourierAssignmentGate(current, parsed.data);
+  const courierBlockReason = checkCourierAssignmentGate(current, parsed.data) ?? checkMoveToPendingGate(current, parsed.data);
   if (courierBlockReason) {
     res.status(409).json({ success: false, message: courierBlockReason });
     return;
@@ -3181,7 +3208,7 @@ export async function bulkUpdateOrders(req: AuthenticatedRequest, res: Response)
         results.push({ orderId, success: false, error: 'Order not found' });
         continue;
       }
-      const courierBlockReason = checkCourierAssignmentGate(current, parsed.data.patch);
+      const courierBlockReason = checkCourierAssignmentGate(current, parsed.data.patch) ?? checkMoveToPendingGate(current, parsed.data.patch);
       if (courierBlockReason) {
         results.push({ orderId, success: false, error: courierBlockReason });
         continue;

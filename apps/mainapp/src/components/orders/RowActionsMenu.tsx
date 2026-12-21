@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Ban, Check, Copy, Eye, MoreVertical, PhoneCall, PhoneOff, UserX, UserCheck } from 'lucide-react';
+import { Ban, Check, Copy, Eye, MoreVertical, PhoneCall, PhoneOff, Undo2, UserX, UserCheck } from 'lucide-react';
 import clsx from 'clsx';
 import type { OrderDTO } from '@zetsales/shared';
 import { Popover } from '../ui/Popover';
-import { canCancel, inferCancelReason } from './reasons';
+import { canCancel, canMoveToPending, inferCancelReason } from './reasons';
 
 const PRIORITY_ELIGIBLE_STAGES = ['Pending', 'Flagged', 'On Hold', 'Confirmed'];
 
@@ -11,6 +11,7 @@ interface RowActionsMenuProps {
   order: OrderDTO;
   onView: () => void;
   onConfirm: () => void;
+  onMoveToPending: () => void;
   onCancel: (reason: ReturnType<typeof inferCancelReason>) => void;
   onTogglePriority: (next: boolean) => void;
   onToggleBlock: (next: boolean) => void;
@@ -18,7 +19,7 @@ interface RowActionsMenuProps {
 
 // A deliberate click target for quick single-row actions — the row itself only opens the drawer,
 // so nothing here fires by accident the way the old hover-confirm button did.
-export function RowActionsMenu({ order, onView, onConfirm, onCancel, onTogglePriority, onToggleBlock }: RowActionsMenuProps) {
+export function RowActionsMenu({ order, onView, onConfirm, onMoveToPending, onCancel, onTogglePriority, onToggleBlock }: RowActionsMenuProps) {
   const [copied, setCopied] = useState(false);
   const canConfirm = order.stage === 'Pending' || order.stage === 'Flagged';
   const canMarkPriority = PRIORITY_ELIGIBLE_STAGES.includes(order.stage);
@@ -111,6 +112,17 @@ export function RowActionsMenu({ order, onView, onConfirm, onCancel, onTogglePri
                 <UserX size={13} /> Block customer
               </button>
             )
+          )}
+          {canMoveToPending(order) && (
+            <button
+              onClick={() => {
+                close();
+                onMoveToPending();
+              }}
+              className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 hover:bg-slate-50"
+            >
+              <Undo2 size={13} className="text-slate-400" /> Move to Pending
+            </button>
           )}
           {canCancel(order.stage) && (
             <button

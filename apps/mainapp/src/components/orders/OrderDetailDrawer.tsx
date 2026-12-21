@@ -30,6 +30,7 @@ import {
   Minus,
   Split,
   ShieldAlert,
+  Undo2,
 } from "lucide-react";
 import clsx from "clsx";
 import type {
@@ -84,6 +85,7 @@ import {
   CALL_OUTCOMES,
   canHold,
   canCancel,
+  canMoveToPending,
   inferCancelReason,
   holdReasonsFor,
 } from "./reasons";
@@ -2215,6 +2217,23 @@ export function OrderDetailDrawer({
                     className="flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-slate-900"
                   >
                     <PlayCircle size={14} /> Reattempt
+                  </button>
+                )}
+                {canMoveToPending(detail) && (
+                  <button
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Move order ${detail.number} back to Pending? Any stock held for it will be released.`,
+                        )
+                      )
+                        void apply({ stage: "Pending" });
+                    }}
+                    disabled={!!lockedByOther}
+                    title="Undo a mistaken confirm, send-to-packing or cancel"
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+                  >
+                    <Undo2 size={14} /> Move to Pending
                   </button>
                 )}
                 {canHold(detail.stage) && (

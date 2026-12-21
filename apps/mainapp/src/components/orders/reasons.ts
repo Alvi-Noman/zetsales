@@ -126,6 +126,16 @@ export function canCancel(stage: OrderStage): boolean {
   return !TERMINAL_STAGES.includes(stage);
 }
 
+// Mirrors the server's checkMoveToPendingGate: undo a mistaken confirm / send-to-packing / cancel,
+// as long as nothing has been booked with a courier yet. On Hold counts as the stage it was held from.
+const MOVE_TO_PENDING_FROM: OrderStage[] = ['Flagged', 'Confirmed', 'Processing', 'Cancelled'];
+
+export function canMoveToPending(order: { stage: OrderStage; heldFromStage: OrderStage | null; courierTrackingId: string | null }): boolean {
+  if (order.stage === 'Pending' || order.courierTrackingId) return false;
+  const effective = order.stage === 'On Hold' ? (order.heldFromStage ?? 'Pending') : order.stage;
+  return effective === 'Pending' || MOVE_TO_PENDING_FROM.includes(effective);
+}
+
 // A sensible starting guess for why an order is being cancelled, based on what's already on
 // record — the seller can always pick something else, this just saves a click in the common case.
 export function inferCancelReason(order: OrderDTO): CancelReason {

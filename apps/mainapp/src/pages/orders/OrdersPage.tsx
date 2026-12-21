@@ -1746,6 +1746,10 @@ export function OrdersPage() {
                               <RowActionsMenu
                                 order={order}
                                 onView={() => setActiveOrder(order)}
+                                onMoveToPending={() => {
+                                  if (window.confirm(`Move order ${order.number} back to Pending? Any stock held for it will be released.`))
+                                    void runBulk([order.id], { stage: "Pending" });
+                                }}
                                 onConfirm={() =>
                                   handleBulkConfirm([order.id], {
                                     stage: order.stage,
@@ -1866,6 +1870,10 @@ export function OrdersPage() {
                               <RowActionsMenu
                                 order={order}
                                 onView={() => setActiveOrder(order)}
+                                onMoveToPending={() => {
+                                  if (window.confirm(`Move order ${order.number} back to Pending? Any stock held for it will be released.`))
+                                    void runBulk([order.id], { stage: "Pending" });
+                                }}
                                 onConfirm={() =>
                                   handleBulkConfirm([order.id], { stage: order.stage })
                                 }
