@@ -12,6 +12,41 @@ const MAX_ORDERS = 20_000;
 const syncing = new Set<string>();
 export const isZetSiteStoreSyncing = (storeId: string) => syncing.has(storeId);
 
+// What the first-import screen animates: saved on the store as `syncProgress` while a sync runs.
+export type ZetSiteSyncPhase = 'connecting' | 'reading' | 'products' | 'orders' | 'stock' | 'done' | 'failed';
+interface SyncProgress {
+  phase: ZetSiteSyncPhase;
+  productsDone: number;
+  productsTotal: number | null;
+  ordersDone: number;
+  ordersTotal: number | null;
+  error?: string;
+}
+
+// Writes at most every 400ms (plus every phase change), so a large import doesn't turn into one
+// database write per product.
+function progressWriter(storeId: ObjectId) {
+  const progress: SyncProgress = { phase: 'connecting', productsDone: 0, productsTotal: null, ordersDone: 0, ordersTotal: null };
+  let lastWrite = 0;
+  const write = async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastWrite < 400) return;
+    lastWrite = now;
+    await getDb()
+      .collection('stores')
+      .updateOne({ _id: storeId }, { $set: { syncProgress: { ...progress, updatedAt: new Date() } } })
+      .catch(() => undefined);
+  };
+  return {
+    progress,
+    phase: (phase: ZetSiteSyncPhase) => {
+      progress.phase = phase;
+      return write(true);
+    },
+    tick: () => write(),
+  };
+}
+
 // Brings a zetsite store fully in line: every product, then every order. Runs on its own when a
 // store is connected (so the merchant sees their shop here without pressing Import) and again from
 // Resync. Safe to repeat: orders already here are left as staff have them.
@@ -22,49 +57,75 @@ export async function syncZetSiteStore(storeId: string): Promise<void> {
     const db = getDb();
     const store = await db.collection('stores').findOne({ _id: new ObjectId(storeId) });
     if (!store) return;
-    const accessToken = decryptSecret(store.credentials.accessToken);
-    const { url: storeUrl } = await fetchZetSiteStore(accessToken);
+    const tracker = progressWriter(store._id);
+    const { progress } = tracker;
+    await tracker.phase('connecting');
+    try {
+      const accessToken = decryptSecret(store.credentials.accessToken);
+      const { url: storeUrl } = await fetchZetSiteStore(accessToken);
 
-    const orders: ZetSiteOrderWebhook[] = [];
-    for (let page = 1, hasMore = true; hasMore && orders.length < MAX_ORDERS; page += 1) {
-      const result = await fetchZetSiteOrders(accessToken, page);
-      orders.push(...result.orders);
-      hasMore = result.hasMore;
-    }
-
-    // zetsite takes stock off when an order is placed; here it comes off when the order is
-    // delivered. Adding open orders back on gives the number physically on the shelf, so those
-    // orders aren't taken off twice. Only used the first time a variant is seen here.
-    const openUnits = new Map<string, number>();
-    for (const order of orders) {
-      if (order.status === 'cancelled') continue;
-      for (const line of order.items ?? [order]) {
-        if (line.productId == null || line.variantIndex == null) continue;
-        const key = `${line.productId}:${line.variantIndex}`;
-        openUnits.set(key, (openUnits.get(key) ?? 0) + line.quantity);
+      await tracker.phase('reading');
+      const orders: ZetSiteOrderWebhook[] = [];
+      for (let page = 1, hasMore = true; hasMore && orders.length < MAX_ORDERS; page += 1) {
+        const result = await fetchZetSiteOrders(accessToken, page);
+        orders.push(...result.orders);
+        hasMore = result.hasMore;
+        progress.ordersTotal = Math.min(result.total ?? orders.length, MAX_ORDERS);
+        await tracker.tick();
       }
-    }
+      progress.ordersTotal = orders.length;
 
-    for (let page = 1, hasMore = true; hasMore; page += 1) {
-      const result = await fetchZetSiteProducts(accessToken, page);
-      for (const product of result.products) {
-        await upsertZetSiteProductFromWebhook(store.tenantId, storeId, storeUrl, withOpenUnits(product, openUnits));
+      // zetsite takes stock off when an order is placed; here it comes off when the order is
+      // delivered. Adding open orders back on gives the number physically on the shelf, so those
+      // orders aren't taken off twice. Only used the first time a variant is seen here.
+      const openUnits = new Map<string, number>();
+      for (const order of orders) {
+        if (order.status === 'cancelled') continue;
+        for (const line of order.items ?? [order]) {
+          if (line.productId == null || line.variantIndex == null) continue;
+          const key = `${line.productId}:${line.variantIndex}`;
+          openUnits.set(key, (openUnits.get(key) ?? 0) + line.quantity);
+        }
       }
-      hasMore = result.hasMore;
+
+      await tracker.phase('products');
+      for (let page = 1, hasMore = true; hasMore; page += 1) {
+        const result = await fetchZetSiteProducts(accessToken, page);
+        progress.productsTotal = result.total ?? null;
+        for (const product of result.products) {
+          await upsertZetSiteProductFromWebhook(store.tenantId, storeId, storeUrl, withOpenUnits(product, openUnits));
+          progress.productsDone += 1;
+          await tracker.tick();
+        }
+        hasMore = result.hasMore;
+      }
+      progress.productsTotal = progress.productsDone;
+
+      // Oldest first, so returning customers and duplicates are judged in the order things happened.
+      await tracker.phase('orders');
+      for (const order of orders.reverse()) {
+        await upsertZetSiteOrder(store.tenantId, storeId, order);
+        progress.ordersDone += 1;
+        await tracker.tick();
+      }
+
+      await tracker.phase('stock');
+
+      // First time since connecting: the merchant kept stock on zetsite until now, so its count is
+      // the right one. From here on the count in zetsales is, and the stock sync takes over.
+      if (!store.zetsiteReady) {
+        const products = (await db.collection('products').find({ tenantId: store.tenantId, storeId }, { projection: STOCK_PRODUCT_FIELDS }).toArray()) as unknown as ZetSiteStockProduct[];
+        for (const product of products.filter(hasZetSiteStock)) await syncProductStock(accessToken, store.tenantId, storeId, product, 'adopt');
+      }
+
+      await db.collection('stores').updateOne({ _id: store._id }, { $set: { lastSyncedAt: new Date(), storeUrl, zetsiteReady: true } });
+      await tracker.phase('done');
+      logger.info(`[zetsite] Synced store ${storeId}: ${orders.length} orders`);
+    } catch (err) {
+      progress.error = (err as Error).message;
+      await tracker.phase('failed');
+      throw err;
     }
-
-    // Oldest first, so returning customers and duplicates are judged in the order things happened.
-    for (const order of orders.reverse()) await upsertZetSiteOrder(store.tenantId, storeId, order);
-
-    // First time since connecting: the merchant kept stock on zetsite until now, so its count is
-    // the right one. From here on the count in zetsales is, and the stock sync takes over.
-    if (!store.zetsiteReady) {
-      const products = (await db.collection('products').find({ tenantId: store.tenantId, storeId }, { projection: STOCK_PRODUCT_FIELDS }).toArray()) as unknown as ZetSiteStockProduct[];
-      for (const product of products.filter(hasZetSiteStock)) await syncProductStock(accessToken, store.tenantId, storeId, product, 'adopt');
-    }
-
-    await db.collection('stores').updateOne({ _id: store._id }, { $set: { lastSyncedAt: new Date(), storeUrl, zetsiteReady: true } });
-    logger.info(`[zetsite] Synced store ${storeId}: ${orders.length} orders`);
   } catch (err) {
     logger.warn(`[zetsite] Store sync failed for ${storeId}: ${(err as Error).message}`);
   } finally {

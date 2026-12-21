@@ -13,6 +13,7 @@ import { SignupPage } from "./pages/auth/SignupPage";
 import { ForgotPasswordPage } from "./pages/auth/ForgotPasswordPage";
 import { ResetPasswordPage } from "./pages/auth/ResetPasswordPage";
 import { OnboardingPage } from "./pages/onboarding/OnboardingPage";
+import { ZetSiteSetupPage } from "./pages/onboarding/ZetSiteSetupPage";
 import IntegrationsPage from "./pages/integrations/IntegrationsPage";
 import { CustomerServicePage } from "./pages/customerService/CustomerServicePage";
 import { ProductsPage } from "./pages/products/ProductsPage";
@@ -148,6 +149,8 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/invite/:token" element={<AcceptInvitePage />} />
+      {/* Full screen, before the dashboard: the first import after "Continue with ZetSite". */}
+      <Route path="/setup/zetsite" element={<ZetSiteSetupPage />} />
       <Route element={<AppShell />}>
         <Route path="/" element={<Navigate to="/home" replace />} />
         <Route path="/home" element={<HomePage />} />

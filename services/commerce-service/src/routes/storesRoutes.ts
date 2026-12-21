@@ -14,6 +14,8 @@ import {
   wooAuthStatus,
   zetsiteOAuthStart,
   zetsiteOAuthCallback,
+  attachZetSiteStoreInternal,
+  zetsiteSyncProgress,
 } from '../controllers/storesController.js';
 
 const router: Router = Router();
@@ -35,5 +37,7 @@ router.get('/stores/woocommerce/auth/status/:sessionId', requireAuth, requireTen
 
 router.get('/stores/zetsite/oauth/start', requireAuth, requireTenant, requireIntegrations, zetsiteOAuthStart);
 router.get('/stores/zetsite/oauth/callback', zetsiteOAuthCallback); // public: zetsite redirects the browser here
+router.post('/stores/zetsite/internal/attach', attachZetSiteStoreInternal); // auth-service only: checks its own scoped token
+router.get('/stores/:storeId/zetsite-progress', requireAuth, requireTenant, zetsiteSyncProgress);
 
 export default router;

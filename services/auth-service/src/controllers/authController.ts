@@ -84,7 +84,7 @@ export function clearRefreshCookie(res: Response) {
 // MAX_SESSIONS_PER_USER, oldest evicted), and sets the refresh cookie. Used on login/signup and
 // on every /refresh rotation. Skipped for the browser extension's `longLived` bearer-token login,
 // which intentionally stays a single non-rotating token (no refresh cookie, no session tracking).
-async function issueRefreshSession(res: Response, userId: string, req: Request): Promise<void> {
+export async function issueRefreshSession(res: Response, userId: string, req: Request): Promise<void> {
   const db = getDb();
   const { token, tokenId } = signRefreshToken(userId);
   const entry = {
@@ -122,7 +122,7 @@ function getClientIp(req: Request): string | null {
 // sessions and records a notification for it. Exact UA matching means a browser auto-update can
 // occasionally cause a false "new device" flag — an acceptable v1 tradeoff over real device
 // fingerprinting. Skipped entirely on a user's very first-ever session (nothing to compare yet).
-async function notifyIfNewDevice(
+export async function notifyIfNewDevice(
   user: { _id: ObjectId; refreshTokens?: Array<{ userAgent: string | null }> },
   req: Request
 ): Promise<void> {
@@ -278,6 +278,15 @@ export async function login(req: Request, res: Response) {
     const user = await db.collection('users').findOne({ email: email.toLowerCase() });
     if (!user) {
       res.status(400).json({ success: false, message: 'Invalid credentials' });
+      return;
+    }
+
+    // Accounts made with "Continue with ZetSite" have no password until the owner sets one.
+    if (!user.password) {
+      res.status(400).json({
+        success: false,
+        message: 'This account signs in with ZetSite. Use "Continue with ZetSite", or reset your password to add one.',
+      });
       return;
     }
 
@@ -645,6 +654,11 @@ export async function changePassword(req: AuthenticatedRequest, res: Response) {
       return;
     }
 
+    if (!user.password) {
+      res.status(400).json({ success: false, message: 'Your account has no password yet. Use "Forgot password" on the sign-in page to set one.' });
+      return;
+    }
+
     const match = await bcrypt.compare(parsed.data.currentPassword, user.password);
     if (!match) {
       res.status(400).json({ success: false, message: 'Current password is incorrect' });
@@ -752,7 +766,7 @@ const onboardingSchema = z.object({
   teamSize: z.string().trim().min(1),
 });
 
-async function createUniqueBusinessSlug(name: string): Promise<string> {
+export async function createUniqueBusinessSlug(name: string): Promise<string> {
   const db = getDb();
   const rawBase = slugifyBusinessName(name);
   const base = isReservedSubdomain(rawBase) ? `${rawBase}store` : rawBase;

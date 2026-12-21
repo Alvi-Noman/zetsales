@@ -4,6 +4,7 @@ import { Loader2, Lock, Mail } from 'lucide-react';
 import { AuthLayout } from '../../components/auth/AuthLayout';
 import { useAuth } from '../../context/AuthContext';
 import { isLocalDevHost } from '../../lib/isLocalDevHost';
+import { ZetSiteSignInButton, useZetSiteSignInError } from '../../components/auth/ZetSiteSignIn';
 
 function renderErrorMessage(message: string) {
   const parts = message.split(/(app\.zetsales\.com)/);
@@ -23,7 +24,8 @@ export function LoginPage() {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const zetsiteError = useZetSiteSignInError();
+  const [error, setError] = useState(zetsiteError);
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
@@ -56,6 +58,8 @@ export function LoginPage() {
           {renderErrorMessage(error)}
         </div>
       )}
+
+      <ZetSiteSignInButton />
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>

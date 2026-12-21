@@ -45,13 +45,21 @@ export function buildZetSiteAuthorizeUrl(state: string): string {
 // Step 3: server-to-server exchange of the one-time code zetsite's callback handed back, gated by
 // the shared secret header (proves this really is zetsales' backend, not whoever intercepted the
 // code in transit).
-export async function exchangeZetSiteCode(code: string): Promise<{ accessToken: string; storeId: string; storeName: string; storeSlug: string }> {
+// `owner` is the ZetSite account that approved (null from a zetsite too old to send it). zetsite
+// doesn't verify emails, so link on `owner.id`, never match accounts on `owner.email`.
+export async function exchangeZetSiteCode(code: string, redirectUri = zetSiteRedirectUri()): Promise<{
+  accessToken: string;
+  storeId: string;
+  storeName: string;
+  storeSlug: string;
+  owner: { id: string; email: string } | null;
+}> {
   const res = await axios.post(
     `${apiBase()}/api/v1/auth/integrations/token`,
-    { code, redirectUri: zetSiteRedirectUri() },
+    { code, redirectUri },
     { headers: { 'X-Integration-Secret': integrationSecret() } }
   );
-  return res.data;
+  return { ...res.data, owner: res.data.owner ?? null };
 }
 
 export interface ZetSiteMedia {

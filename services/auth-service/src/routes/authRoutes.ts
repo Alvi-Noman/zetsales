@@ -19,6 +19,7 @@ import {
   markAllNotificationsRead,
 } from '../controllers/authController.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
+import { zetsiteLoginStart, zetsiteLoginCallback } from '../controllers/zetsiteLoginController.js';
 
 const router: Router = Router();
 
@@ -26,6 +27,9 @@ router.post('/signup', signup);
 router.post('/login', login);
 router.post('/logout', logout);
 router.post('/refresh', refresh);
+// "Continue with ZetSite": the browser is sent here, then ZetSite sends it back to the callback.
+router.get('/zetsite/start', zetsiteLoginStart);
+router.get('/zetsite/callback', zetsiteLoginCallback);
 router.get('/subdomains/allow', allowSubdomain);
 router.get('/me', requireAuth, getMe);
 router.post('/onboarding', requireAuth, completeOnboarding);

@@ -8,7 +8,7 @@ import { getDb } from '../utils/db.js';
 import { encryptSecret, decryptSecret } from '../utils/crypto.js';
 import logger from '../utils/logger.js';
 import type { AuthenticatedRequest } from '../middleware/authMiddleware.js';
-import type { StoreDTO } from '@zetsales/shared';
+import { canWriteModule, type StoreDTO, type TeamRole } from '@zetsales/shared';
 import {
   normalizeShopDomain,
   verifyShopifyToken,
@@ -21,7 +21,7 @@ import {
 import { normalizeSiteUrl, verifyWooKeys, buildWooAuthUrl, registerWooWebhook } from '../integrations/wooClient.js';
 import { getValidShopifyAccessToken } from '../integrations/shopifyAuth.js';
 import { buildZetSiteAuthorizeUrl, exchangeZetSiteCode, registerZetSiteWebhook, revokeZetSiteConnection } from '../integrations/zetsiteClient.js';
-import { syncZetSiteStore } from './zetsiteImport.js';
+import { isZetSiteStoreSyncing, syncZetSiteStore } from './zetsiteImport.js';
 import { upsertShopifyAbandonedCheckout } from './abandonedCheckoutsController.js';
 
 const APP_NAME = 'ZetSales';
@@ -615,8 +615,59 @@ export async function zetsiteOAuthStart(req: AuthenticatedRequest, res: Response
     return;
   }
 
-  const state = jwt.sign({ tenantId: req.user!.tenantId }, env.JWT_SECRET, { expiresIn: '15m' });
+  // userId rides along so the callback can link this ZetSales user to the ZetSite account that
+  // approves — after that, "Continue with ZetSite" on the sign-in page works for them too.
+  const state = jwt.sign({ tenantId: req.user!.tenantId, userId: req.user!.id }, env.JWT_SECRET, { expiresIn: '15m' });
   res.redirect(buildZetSiteAuthorizeUrl(state));
+}
+
+type ZetSiteExchange = Awaited<ReturnType<typeof exchangeZetSiteCode>>;
+
+// Saves (or refreshes) a tenant's connection to one ZetSite store, registers its webhooks and
+// starts the full import in the background. Shared by the Integrations connect flow below and by
+// "Continue with ZetSite" on the sign-in page (auth-service calls attachZetSiteStoreInternal).
+// `isNew` means the store has never finished an import here, so the merchant should see setup.
+export async function attachZetSiteStore(tenantId: string, exchanged: ZetSiteExchange): Promise<{ storeId: string; isNew: boolean }> {
+  const db = getDb();
+  const now = new Date();
+  const before = await db
+    .collection('stores')
+    .findOne({ tenantId, platform: 'zetsite', shopDomain: exchanged.storeSlug }, { projection: { zetsiteReady: 1 } });
+  const result = await db.collection('stores').findOneAndUpdate(
+    { tenantId, platform: 'zetsite', shopDomain: exchanged.storeSlug },
+    {
+      $set: {
+        displayName: exchanged.storeName,
+        status: 'connected',
+        connectionMethod: 'oauth',
+        // zetsite's own storeId, kept alongside the access token — needed if a future feature
+        // ever has to disambiguate beyond what the token itself already scopes requests to.
+        credentials: { accessToken: encryptSecret(exchanged.accessToken), zetSiteStoreId: exchanged.storeId },
+        updatedAt: now,
+      },
+      // Set again once everything is imported (zetsiteImport.ts); stock isn't sent before that.
+      $unset: { zetsiteReady: '' },
+      $setOnInsert: { tenantId, platform: 'zetsite', shopDomain: exchanged.storeSlug, productCount: 0, lastSyncedAt: null, createdAt: now },
+    },
+    { upsert: true, returnDocument: 'after' }
+  );
+
+  const storeId = result!._id.toString();
+  await registerZetSiteWebhooks(exchanged.accessToken, storeId);
+  void syncZetSiteStore(storeId);
+  return { storeId, isNew: !before?.zetsiteReady };
+}
+
+// Remembers which ZetSite account a ZetSales user approved with. Never takes a ZetSite account
+// away from another ZetSales user, and never replaces a link the user already has.
+async function linkZetSiteAccount(userId: string, owner: ZetSiteExchange['owner']) {
+  if (!owner?.id || !ObjectId.isValid(userId)) return;
+  const users = getDb().collection('users');
+  if (await users.findOne({ zetsiteUserId: owner.id }, { projection: { _id: 1 } })) return;
+  await users.updateOne(
+    { _id: new ObjectId(userId), zetsiteUserId: { $exists: false } },
+    { $set: { zetsiteUserId: owner.id, zetsiteEmail: owner.email, updatedAt: new Date() } }
+  );
 }
 
 export async function zetsiteOAuthCallback(req: AuthenticatedRequest, res: Response) {
@@ -632,36 +683,107 @@ export async function zetsiteOAuthCallback(req: AuthenticatedRequest, res: Respo
   }
 
   try {
-    const decoded = jwt.verify(state, env.JWT_SECRET) as { tenantId: string };
+    const decoded = jwt.verify(state, env.JWT_SECRET) as { tenantId: string; userId?: string };
     const exchanged = await exchangeZetSiteCode(code);
 
-    const db = getDb();
-    const now = new Date();
-    const result = await db.collection('stores').findOneAndUpdate(
-      { tenantId: decoded.tenantId, platform: 'zetsite', shopDomain: exchanged.storeSlug },
-      {
-        $set: {
-          displayName: exchanged.storeName,
-          status: 'connected',
-          connectionMethod: 'oauth',
-          // zetsite's own storeId, kept alongside the access token — needed if a future feature
-          // ever has to disambiguate beyond what the token itself already scopes requests to.
-          credentials: { accessToken: encryptSecret(exchanged.accessToken), zetSiteStoreId: exchanged.storeId },
-          updatedAt: now,
-        },
-        // Set again once everything is imported (zetsiteImport.ts); stock isn't sent before that.
-        $unset: { zetsiteReady: '' },
-        $setOnInsert: { tenantId: decoded.tenantId, platform: 'zetsite', shopDomain: exchanged.storeSlug, productCount: 0, lastSyncedAt: null, createdAt: now },
-      },
-      { upsert: true, returnDocument: 'after' }
-    );
-
-    await registerZetSiteWebhooks(exchanged.accessToken, result!._id.toString());
-    void syncZetSiteStore(result!._id.toString());
+    await attachZetSiteStore(decoded.tenantId, exchanged);
+    if (decoded.userId) {
+      await linkZetSiteAccount(decoded.userId, exchanged.owner).catch((err) =>
+        logger.warn(`[zetsite connect] could not link account: ${(err as Error).message}`)
+      );
+    }
 
     res.redirect(`${process.env.PUBLIC_APP_URL || 'http://localhost:3000'}/integrations?connected=zetsite`);
   } catch (err) {
     logger.warn(`[zetsite connect] callback failed: ${(err as Error).message}`);
     res.redirect(`${process.env.PUBLIC_APP_URL || 'http://localhost:3000'}/integrations?error=zetsite`);
   }
+}
+
+// Server-to-server from auth-service, during "Continue with ZetSite" sign-in: auth-service has
+// already exchanged the code and signed the person in, and hands over the store's access token.
+// Authorised by a one-minute token only auth-service mints (same JWT_SECRET, `scope` claim set);
+// a normal session token has no scope and is refused.
+const attachSchema = z.object({
+  accessToken: z.string().min(1),
+  storeId: z.string().min(1),
+  storeName: z.string(),
+  storeSlug: z.string().min(1),
+  owner: z.object({ id: z.string(), email: z.string() }).nullable().optional(),
+});
+
+export async function attachZetSiteStoreInternal(req: AuthenticatedRequest, res: Response) {
+  const bearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '';
+  let claims: { scope?: string; userId?: string };
+  try {
+    claims = jwt.verify(bearer, env.JWT_SECRET) as { scope?: string; userId?: string };
+  } catch {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+  if (claims.scope !== 'internal:zetsite-attach' || !claims.userId || !ObjectId.isValid(claims.userId)) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+
+  const parsed = attachSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: 'Invalid request' });
+    return;
+  }
+
+  const db = getDb();
+  const user = await db.collection('users').findOne({ _id: new ObjectId(claims.userId) });
+  if (!user?.tenantId) {
+    res.status(403).json({ success: false, message: 'No business for this user' });
+    return;
+  }
+  const tenantId = String(user.tenantId);
+
+  // Adding a new store needs the integrations permission; refreshing the token of a store the
+  // business already has doesn't (zetsite has just replaced the old token, so keeping it stale
+  // would break that store's sync).
+  const known = await db
+    .collection('stores')
+    .findOne({ tenantId, platform: 'zetsite', shopDomain: parsed.data.storeSlug }, { projection: { _id: 1 } });
+  if (!known && !canWriteModule((user.role as TeamRole | undefined) ?? null, 'integrations')) {
+    res.status(403).json({ success: false, message: 'Your role cannot connect stores' });
+    return;
+  }
+
+  try {
+    const { storeId, isNew } = await attachZetSiteStore(tenantId, { ...parsed.data, owner: parsed.data.owner ?? null });
+    res.json({ success: true, storeId, isNew });
+  } catch (err) {
+    logger.warn(`[zetsite attach] failed: ${(err as Error).message}`);
+    res.status(502).json({ success: false, message: 'Could not connect the ZetSite store' });
+  }
+}
+
+// Read by the setup screen shown after "Continue with ZetSite", to animate the first import.
+export async function zetsiteSyncProgress(req: AuthenticatedRequest, res: Response) {
+  const { storeId } = req.params;
+  if (!ObjectId.isValid(storeId)) {
+    res.status(400).json({ success: false, message: 'Invalid store' });
+    return;
+  }
+  const store = await getDb()
+    .collection('stores')
+    .findOne(
+      { _id: new ObjectId(storeId), tenantId: req.user!.tenantId, platform: 'zetsite' },
+      { projection: { displayName: 1, status: 1, zetsiteReady: 1, lastSyncedAt: 1, syncProgress: 1 } }
+    );
+  if (!store) {
+    res.status(404).json({ success: false, message: 'Store not found' });
+    return;
+  }
+  res.json({
+    success: true,
+    storeName: store.displayName ?? null,
+    status: store.status,
+    ready: !!store.zetsiteReady,
+    syncing: isZetSiteStoreSyncing(storeId),
+    lastSyncedAt: store.lastSyncedAt ?? null,
+    progress: store.syncProgress ?? null,
+  });
 }

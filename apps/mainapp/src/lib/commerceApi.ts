@@ -42,6 +42,33 @@ export function zetsiteOAuthStartUrl() {
   return '/api/v1/commerce/stores/zetsite/oauth/start';
 }
 
+// "Continue with ZetSite" on the sign-in page: signs in (or creates the account) and connects the store.
+export function zetsiteLoginUrl() {
+  return '/api/v1/auth/zetsite/start';
+}
+
+export type ZetSiteSyncPhase = 'connecting' | 'reading' | 'products' | 'orders' | 'stock' | 'done' | 'failed';
+
+export interface ZetSiteSyncProgress {
+  storeName: string | null;
+  status: string;
+  ready: boolean;
+  syncing: boolean;
+  lastSyncedAt: string | null;
+  progress: {
+    phase: ZetSiteSyncPhase;
+    productsDone: number;
+    productsTotal: number | null;
+    ordersDone: number;
+    ordersTotal: number | null;
+  } | null;
+}
+
+export async function getZetSiteSyncProgress(storeId: string) {
+  const res = await api.get(`/commerce/stores/${storeId}/zetsite-progress`);
+  return res.data as ZetSiteSyncProgress;
+}
+
 export async function connectWooKeys(siteUrl: string, consumerKey: string, consumerSecret: string) {
   const res = await api.post('/commerce/stores/woocommerce/keys', { siteUrl, consumerKey, consumerSecret });
   return res.data.store as StoreDTO;

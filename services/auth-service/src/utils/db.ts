@@ -44,6 +44,8 @@ export async function connectDb() {
   // Ensure basic user index on email
   await db.collection('users').createIndex({ email: 1 }, { unique: true });
   await db.collection('users').createIndex({ tenantId: 1 });
+  // One ZetSales user per ZetSite account ("Continue with ZetSite" signs in on this link).
+  await db.collection('users').createIndex({ zetsiteUserId: 1 }, { unique: true, sparse: true });
   await ensureBusinessSlugs();
   await db.collection('businesses').createIndex({ slug: 1 }, { unique: true, sparse: true });
   await db.collection('teamInvites').createIndex({ token: 1 }, { unique: true });

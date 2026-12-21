@@ -115,6 +115,38 @@ html {
   }
 }
 
+/* First-import screen after "Continue with ZetSite" (ZetSiteSetupPage.tsx). */
+@keyframes zs-flow {
+  from { transform: translateX(-12px); opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  to { transform: translateX(var(--zs-flow-distance, 120px)); opacity: 0; }
+}
+@keyframes zs-ring {
+  0% { transform: scale(1); opacity: 0.55; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+@keyframes zs-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+@keyframes zs-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes zs-step-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.zs-flow-dot { animation: zs-flow 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+.zs-ring { animation: zs-ring 1.8s ease-out infinite; }
+.zs-shimmer { animation: zs-shimmer 1.4s ease-in-out infinite; }
+.zs-float { animation: zs-float 3s ease-in-out infinite; }
+.zs-step-in { animation: zs-step-in 0.4s cubic-bezier(0.16, 1, 0.3, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .zs-flow-dot, .zs-ring, .zs-shimmer, .zs-float, .zs-step-in { animation: none; }
+}
+
 @keyframes shrink-width {
   from {
     width: 100%;

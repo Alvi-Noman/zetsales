@@ -4,6 +4,7 @@ import { Check, Loader2, Lock, Mail } from 'lucide-react';
 import clsx from 'clsx';
 import { AuthLayout } from '../../components/auth/AuthLayout';
 import { useAuth } from '../../context/AuthContext';
+import { ZetSiteSignInButton } from '../../components/auth/ZetSiteSignIn';
 
 export function SignupPage() {
   const { signup } = useAuth();
@@ -43,6 +44,8 @@ export function SignupPage() {
       {error && (
         <div className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{error}</div>
       )}
+
+      <ZetSiteSignInButton label="Sign up with ZetSite" />
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>

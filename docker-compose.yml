@@ -15,6 +15,11 @@ services:
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000,http://localhost:8081,http://127.0.0.1:3000,http://149.28.135.115:3000}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
+      # "Continue with ZetSite" sign-in (zetsiteLoginController.ts)
+      ZETSITE_API_URL: ${ZETSITE_API_URL:-}
+      ZETSITE_INTEGRATION_SECRET: ${ZETSITE_INTEGRATION_SECRET:-}
+      PUBLIC_AUTH_URL: ${PUBLIC_AUTH_URL:-}
+      COMMERCE_SERVICE_URL: http://commerce-service:3002
     working_dir: /app/services/auth-service
     ports:
       - "3011:3001"
