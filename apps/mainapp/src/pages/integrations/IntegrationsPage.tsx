@@ -271,9 +271,9 @@ export function IntegrationsPage() {
     }
   };
 
-  const shopifyCount = stores.filter((s) => s.platform === "shopify").length;
-  const wooCount = stores.filter((s) => s.platform === "woocommerce").length;
-  const zetsiteCount = stores.filter((s) => s.platform === "zetsite").length;
+  const shopifyCount = stores.filter((s) => s.platform === "shopify" && s.status === "connected").length;
+  const wooCount = stores.filter((s) => s.platform === "woocommerce" && s.status === "connected").length;
+  const zetsiteCount = stores.filter((s) => s.platform === "zetsite" && s.status === "connected").length;
 
   return (
     <div className="zs-page-scroll">

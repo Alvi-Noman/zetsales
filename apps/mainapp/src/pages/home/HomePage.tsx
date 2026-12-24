@@ -140,6 +140,7 @@ export function HomePage() {
   const [trends, setTrends] = useState<OrderTrendsDTO | null>(null);
   const [stores, setStores] = useState<StoreDTO[]>([]);
   const [storesLoading, setStoresLoading] = useState(true);
+  const [storesFailed, setStoresFailed] = useState(false);
   const [productTotal, setProductTotal] = useState<number | null>(null);
   const [attentionOrders, setAttentionOrders] = useState<OrderDTO[] | null>(
     null,
@@ -166,6 +167,9 @@ export function HomePage() {
     void (async () => {
       try {
         setStores(await listStores());
+      } catch {
+        // Not the same as having no stores: keep the dashboard rather than ask to connect one.
+        setStoresFailed(true);
       } finally {
         setStoresLoading(false);
       }
@@ -271,7 +275,10 @@ export function HomePage() {
   );
   const businessLabel = user?.businessName?.trim() || "there";
   const connectedCount = stores.filter((s) => s.status === "connected").length;
-  const showNoStoreEmptyState = !storesLoading && connectedCount === 0;
+  // Only for a workspace that never had a store. One that has a problem gets a notice instead:
+  // its orders are all still here to work on.
+  const showNoStoreEmptyState = !storesLoading && !storesFailed && stores.length === 0;
+  const storesWithProblem = stores.filter((s) => s.status !== "connected");
 
   const header = (
     <div className="zs-page-header">
@@ -321,7 +328,7 @@ export function HomePage() {
         <div className="zs-page-body">
           <InitialStoreEmptyState
             businessName={businessLabel}
-            hasStoreRecords={stores.length > 0}
+            onConnectZetSite={() => navigate("/integrations?connect=zetsite")}
             onConnectShopify={() => navigate("/integrations?connect=shopify")}
             onConnectWooCommerce={() =>
               navigate("/integrations?connect=woocommerce")
@@ -338,6 +345,23 @@ export function HomePage() {
       {header}
 
       <div className="zs-page-body space-y-6">
+        {storesWithProblem.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <p>
+              <span className="font-semibold">
+                {storesWithProblem.map((s) => s.displayName).join(", ")}
+              </span>{" "}
+              isn't syncing right now. The orders already here are safe. If this
+              doesn't clear in a few minutes, connect the store again.
+            </p>
+            <button
+              onClick={() => navigate("/integrations")}
+              className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              Open Integrations
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <DateRangeMenu
             value={dateRange}

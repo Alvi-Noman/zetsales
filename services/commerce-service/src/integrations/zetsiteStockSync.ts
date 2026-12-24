@@ -13,6 +13,7 @@ import { isZetSiteStoreSyncing, syncZetSiteStore } from '../controllers/zetsiteI
 // products that differ. Every tenth minute it looks at everything, whatever the timestamps say.
 const POLL_MS = 10_000;
 const FULL_PASS_MS = 10 * 60_000;
+const RECHECK_MS = 60_000;
 // A stage change is written just before its stock moves. Counting again after a moment keeps that
 // gap from being sent out as real stock.
 const SETTLE_MS = 1_500;
@@ -129,6 +130,42 @@ export async function syncZetSiteStock(): Promise<void> {
   }
 }
 
+// A store marked as disconnected may only have hit zetsite at a bad moment (it answered 401 while
+// restarting). If its access still works, connect it again and fetch what was missed meanwhile;
+// if access really was revoked, zetsite keeps refusing and it stays disconnected.
+let rechecking = false;
+export async function recheckDisconnectedZetSiteStores(): Promise<void> {
+  if (rechecking) return;
+  rechecking = true;
+  try {
+    const db = getDb();
+    const stores = await db.collection('stores').find({ platform: 'zetsite', status: 'error' }).toArray();
+    for (const store of stores) {
+      try {
+        await fetchZetSiteStore(decryptSecret(store.credentials.accessToken));
+      } catch {
+        continue; // still refused or unreachable; asked again on the next pass
+      }
+      // Only if nothing changed it since: the merchant may have just reconnected or removed it.
+      const { modifiedCount } = await db
+        .collection('stores')
+        .updateOne(
+          { _id: store._id, status: 'error', 'credentials.accessToken': store.credentials.accessToken },
+          { $set: { status: 'connected', updatedAt: new Date() } }
+        );
+      if (!modifiedCount) continue;
+      logger.info(`[zetsite] Store ${store._id.toString()} is reachable again, reconnected`);
+      void syncZetSiteStore(store._id.toString());
+    }
+  } catch (err) {
+    logger.warn(`[zetsite] Rechecking disconnected stores failed: ${(err as Error).message}`);
+  } finally {
+    rechecking = false;
+  }
+}
+
 export function startZetSiteStockSync() {
+  setInterval(() => void recheckDisconnectedZetSiteStores(), RECHECK_MS).unref();
+  void recheckDisconnectedZetSiteStores();
   setInterval(() => void syncZetSiteStock(), POLL_MS).unref();
 }

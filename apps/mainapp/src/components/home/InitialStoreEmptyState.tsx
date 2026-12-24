@@ -6,25 +6,25 @@ import {
   Store,
   Truck,
 } from "lucide-react";
-import { ShopifyLogo, WooCommerceLogo } from "../orders/platformLogos";
+import { ShopifyLogo, WooCommerceLogo, ZetSiteLogo } from "../orders/platformLogos";
 
 interface InitialStoreEmptyStateProps {
   businessName: string;
-  hasStoreRecords: boolean;
+  onConnectZetSite: () => void;
   onConnectShopify: () => void;
   onConnectWooCommerce: () => void;
   onOpenIntegrations: () => void;
 }
 
 const nextSteps = [
-  { label: "Connect store", detail: "Shopify or WooCommerce", icon: Store },
+  { label: "Connect store", detail: "ZetSite, Shopify, Woo", icon: Store },
   { label: "Import catalog", detail: "Products and variants", icon: Package },
   { label: "Sync orders", detail: "Dashboard comes alive", icon: Truck },
 ];
 
 export function InitialStoreEmptyState({
   businessName,
-  hasStoreRecords,
+  onConnectZetSite,
   onConnectShopify,
   onConnectWooCommerce,
   onOpenIntegrations,
@@ -37,23 +37,24 @@ export function InitialStoreEmptyState({
         </div>
 
         <p className="mt-6 text-xs font-bold uppercase tracking-[0.2em] text-slate-400">
-          {hasStoreRecords
-            ? "Store disconnected"
-            : businessName === "there"
-              ? "New workspace"
-              : businessName}
+          {businessName === "there" ? "New workspace" : businessName}
         </p>
         <h2 className="mx-auto mt-3 max-w-2xl text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">
-          {hasStoreRecords
-            ? "Reconnect your store to continue."
-            : "Connect your first store."}
+          Connect your first store.
         </h2>
         <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-slate-500">
           ZetSales is ready. Once a store is connected, your products, orders,
           customers, and sales metrics will start syncing into the dashboard.
         </p>
 
-        <div className="mx-auto mt-7 grid max-w-xl gap-3 sm:grid-cols-2">
+        <div className="mx-auto mt-7 grid max-w-2xl gap-3 sm:grid-cols-3">
+          <button
+            onClick={onConnectZetSite}
+            className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
+          >
+            <ZetSiteLogo size={18} />
+            Connect ZetSite
+          </button>
           <button
             onClick={onConnectShopify}
             className="flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-3 text-sm font-bold text-white hover:bg-slate-800"
